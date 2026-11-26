@@ -8,7 +8,9 @@ use engine::assets::formats::{
 };
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
-use engine::scene::{AdditiveReference, AnimationPlayer, BoneMask, LayerBlend, SkeletonBones};
+use engine::scene::{
+    AdditiveReference, AnimationPlayer, BlendSpace, BoneMask, LayerBlend, SkeletonBones,
+};
 
 use crate::camera::OrbitCamera;
 
@@ -677,5 +679,51 @@ pub fn toggle_upper_layer(
             layer.stop();
             engine::log::info!("Слой выключен");
         }
+    }
+}
+
+/// Модель ходит по своим клипам как по blend space: клип `i` — скорость `i` (АН-08).
+#[derive(Component)]
+pub(crate) struct Locomotion {
+    top_speed: f32,
+}
+
+/// B — клипы модели становятся одномерным blend space по скорости. У лисы: Survey (стоит),
+/// Walk, Run — скорость плавно растёт и падает, ноги не проскальзывают на переходе.
+/// Второе B возвращает первый клип.
+pub fn toggle_locomotion(
+    mut commands: Commands,
+    input: Res<Input>,
+    gltfs: Res<Assets<Gltf>>,
+    mut players: Query<(Entity, &SceneRoot, &mut AnimationPlayer, Has<Locomotion>)>,
+) {
+    if !input.key_pressed(Key::B) {
+        return;
+    }
+    for (entity, root, mut player, moving) in &mut players {
+        let Some(gltf) = gltfs.get_loaded(&root.0) else {
+            continue;
+        };
+        if moving {
+            commands.entity(entity).remove::<Locomotion>();
+            player.crossfade(gltf.animations[0].clone(), 0.4);
+            engine::log::info!("Blend space выключен");
+        } else if gltf.animations.len() >= 2 {
+            let speeds = (0_u8..).map(f32::from);
+            let space = BlendSpace::line(speeds.zip(gltf.animations.iter().cloned()));
+            player.layer_mut(0).crossfade_space(space, 0.4);
+            let top_speed = f32::from(u8::try_from(gltf.animations.len() - 1).unwrap_or(1));
+            commands.entity(entity).insert(Locomotion { top_speed });
+            engine::log::info!("Blend space: скорость от 0 до {top_speed}");
+        }
+    }
+}
+
+/// Скорость в blend space плавно ходит от нуля до максимума и обратно за 12 с.
+pub fn drive_locomotion(time: Res<Time>, mut players: Query<(&mut AnimationPlayer, &Locomotion)>) {
+    let cycle = (time.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0).cos();
+    for (mut player, locomotion) in &mut players {
+        let speed = (1.0 - cycle) * 0.5 * locomotion.top_speed;
+        player.layer_mut(0).set_space_position(Vec2::X * speed);
     }
 }

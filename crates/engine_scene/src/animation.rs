@@ -18,7 +18,9 @@ use engine_assets::formats::{AnimationClip, BoneCurve, BoneSample, BoneTransform
 use engine_assets::{Assets, Handle};
 use engine_core::FixedTime;
 use engine_ecs::prelude::*;
-use engine_math::{Quat, Vec3};
+use engine_math::{Quat, Vec2, Vec3};
+
+use crate::BlendSpace;
 
 use crate::Transform;
 
@@ -229,7 +231,7 @@ pub enum AdditiveReference {
     RestPose,
 }
 
-/// Шаг времени текущего клипа — для событий.
+/// Шаг времени клипа — для событий.
 #[derive(Debug, Clone, Copy)]
 struct Step {
     from: f32,
@@ -237,23 +239,207 @@ struct Step {
     wrapped: bool,
 }
 
-/// Слой анимации: свой клип, свой переход, вес и маска костей.
+/// Что играет слой: один клип или blend space.
+#[derive(Debug, Clone)]
+enum Motion {
+    Clip(Playing),
+    Space(SpacePlaying),
+}
+
+/// Blend space в проигрывании: у каждого клипа своё сопоставление костей и курсоры,
+/// время общее — доля цикла.
+#[derive(Debug, Clone)]
+struct SpacePlaying {
+    space: BlendSpace,
+    position: Vec2,
+    /// Доля цикла 0..1, общая для всех клипов: так шаги разных клипов совпадают по фазе.
+    phase: f32,
+    /// Перемотка в секундах — в долю цикла переводится на шаге, когда известна длительность.
+    seek: Option<f32>,
+    clips: Vec<Playing>,
+    weights: Vec<f32>,
+    /// Клип с наибольшим весом: его события, свойства и кадр спрайта.
+    dominant: usize,
+}
+
+impl SpacePlaying {
+    fn new(space: BlendSpace) -> Self {
+        let clips = space.clips().iter().cloned().map(Playing::new).collect();
+        Self {
+            space,
+            position: Vec2::ZERO,
+            phase: 0.0,
+            seek: None,
+            clips,
+            weights: Vec::new(),
+            dominant: 0,
+        }
+    }
+}
+
+/// Результат шага движения: клип для событий, свойств и спрайта, время в нём, шаг.
+struct Advanced<'a> {
+    clip: &'a AnimationClip,
+    time: f32,
+    step: Step,
+}
+
+/// Как движение пишет кости в позу.
+#[derive(Clone, Copy)]
+struct Sampling<'s> {
+    skeleton: Option<&'s Skeleton>,
+    mask: &'s [f32],
+    additive: Option<AdditiveReference>,
+}
+
+impl Motion {
+    fn handles(&self, clip: &Handle<AnimationClip>) -> bool {
+        matches!(self, Self::Clip(playing) if playing.clip == *clip)
+    }
+
+    /// Ведущий клип и время в нём.
+    fn lead(&self) -> Option<(&Handle<AnimationClip>, f32)> {
+        let playing = match self {
+            Self::Clip(playing) => playing,
+            Self::Space(space) => space.clips.get(space.dominant)?,
+        };
+        Some((&playing.clip, playing.time))
+    }
+
+    fn seek(&mut self, time: f32) {
+        match self {
+            Self::Clip(playing) => playing.time = time.max(0.0),
+            Self::Space(space) => space.seek = Some(time.max(0.0)),
+        }
+    }
+
+    fn unbind(&mut self) {
+        match self {
+            Self::Clip(playing) => playing.unbind(),
+            Self::Space(space) => space.clips.iter_mut().for_each(Playing::unbind),
+        }
+    }
+
+    /// Время на `dt` и кости в позу с весом `weight` поверх того, что в ней уже есть.
+    fn advance<'a>(
+        &mut self,
+        dt: f32,
+        looping: bool,
+        weight: f32,
+        clips: &'a Assets<AnimationClip>,
+        sampling: Sampling,
+        pose: &mut Pose,
+    ) -> Option<Advanced<'a>> {
+        match self {
+            Self::Clip(playing) => {
+                let clip = clips.get_loaded(&playing.clip)?;
+                let from = playing.time;
+                let (to, wrapped) = advance(from, dt, clip.duration, looping);
+                playing.time = to;
+                if let Some(skeleton) = sampling.skeleton {
+                    sample_bones(clip, playing, skeleton, weight, pose, sampling);
+                }
+                Some(Advanced {
+                    clip,
+                    time: to,
+                    step: Step { from, to, wrapped },
+                })
+            }
+            Self::Space(space) => space.advance(dt, looping, weight, clips, sampling, pose),
+        }
+    }
+}
+
+impl SpacePlaying {
+    fn advance<'a>(
+        &mut self,
+        dt: f32,
+        looping: bool,
+        weight: f32,
+        clips: &'a Assets<AnimationClip>,
+        sampling: Sampling,
+        pose: &mut Pose,
+    ) -> Option<Advanced<'a>> {
+        self.space.weights(self.position, &mut self.weights);
+        // Клип, который ещё грузится, в смеси не участвует
+        for (w, playing) in self.weights.iter_mut().zip(&self.clips) {
+            if clips.get_loaded(&playing.clip).is_none() {
+                *w = 0.0;
+            }
+        }
+        let duration = |p: &Playing| clips.get_loaded(&p.clip).map_or(0.0, |c| c.duration);
+        let total: f32 = self.weights.iter().sum();
+        let cycle: f32 = self
+            .weights
+            .iter()
+            .zip(&self.clips)
+            .map(|(w, p)| w * duration(p))
+            .sum::<f32>()
+            / total.max(f32::EPSILON);
+        if total <= 0.0 || cycle <= 0.0 {
+            return None;
+        }
+        if let Some(seconds) = self.seek.take() {
+            self.phase = (seconds / cycle).rem_euclid(1.0);
+        }
+        let from = self.phase;
+        let (phase, wrapped) = advance(from, dt / cycle, 1.0, looping);
+        self.phase = phase;
+        self.dominant = self
+            .weights
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(i, _)| i);
+
+        // Взвешенное среднее клипов, поверх того, что в позе (вес `1 − weight`):
+        // каждый следующий клип подмешивается с долей своего веса в набранной сумме
+        let mut gathered = 1.0 - weight;
+        for (w, playing) in self.weights.iter().zip(&mut self.clips) {
+            let Some(clip) = clips.get_loaded(&playing.clip) else {
+                continue;
+            };
+            playing.time = phase * clip.duration;
+            let share = weight * w / total;
+            if share <= 0.0 {
+                continue;
+            }
+            gathered += share;
+            if let Some(skeleton) = sampling.skeleton {
+                sample_bones(clip, playing, skeleton, share / gathered, pose, sampling);
+            }
+        }
+        let lead = &self.clips[self.dominant];
+        let clip = clips.get_loaded(&lead.clip)?;
+        Some(Advanced {
+            clip,
+            time: lead.time,
+            step: Step {
+                from: from * clip.duration,
+                to: lead.time,
+                wrapped,
+            },
+        })
+    }
+}
+
+/// Слой анимации: свой клип или blend space, свой переход, вес и маска костей.
 ///
 /// Слой 0 — база, он двигает весь скелет. Слои выше считаются поверх результата нижних
 /// и подмешиваются с весом `weight` × вес кости в маске (как override-слои в Unreal и Unity).
 #[derive(Debug, Clone)]
 pub struct AnimationLayer {
-    current: Option<Playing>,
-    /// Предыдущий клип во время перехода: доигрывает с убывающим весом.
-    fading: Option<Playing>,
+    current: Option<Motion>,
+    /// Предыдущее движение во время перехода: доигрывает с убывающим весом.
+    fading: Option<Motion>,
     fade_duration: f32,
     fade_elapsed: f32,
     mask: Option<BoneMask>,
     /// Вес каждой кости по маске; пусто — ещё не разрешена для скелета.
     mask_weights: Vec<f32>,
     blend: LayerBlend,
-    /// Последний шаг текущего клипа; `None` — время не шло.
-    step: Option<Step>,
+    /// Ведущий клип и его последний шаг — для событий; `None` — время не шло.
+    step: Option<(Handle<AnimationClip>, Step)>,
     /// Вес слоя: 0 — не влияет, 1 — заменяет нижние слои на костях маски.
     pub weight: f32,
     pub looping: bool,
@@ -279,32 +465,59 @@ impl Default for AnimationLayer {
 impl AnimationLayer {
     /// Сразу переключиться на клип.
     pub fn play(&mut self, clip: Handle<AnimationClip>) -> &mut Self {
-        self.current = Some(Playing::new(clip));
-        self.fading = None;
-        self
+        self.start(Motion::Clip(Playing::new(clip)))
     }
 
     /// Плавно перейти на клип за `duration` секунд.
     pub fn crossfade(&mut self, clip: Handle<AnimationClip>, duration: f32) -> &mut Self {
-        if self.current.as_ref().is_some_and(|c| c.clip == clip) {
+        if self.current.as_ref().is_some_and(|m| m.handles(&clip)) {
             return self;
         }
+        self.fade_to(Motion::Clip(Playing::new(clip)), duration)
+    }
+
+    /// Сразу переключиться на blend space. Точка в нём — [`Self::set_space_position`].
+    pub fn play_space(&mut self, space: BlendSpace) -> &mut Self {
+        self.start(Motion::Space(SpacePlaying::new(space)))
+    }
+
+    /// Плавно перейти на blend space за `duration` секунд.
+    pub fn crossfade_space(&mut self, space: BlendSpace, duration: f32) -> &mut Self {
+        self.fade_to(Motion::Space(SpacePlaying::new(space)), duration)
+    }
+
+    /// Точка в blend space (у одномерного — `x`). Без blend space ничего не делает.
+    pub fn set_space_position(&mut self, position: Vec2) -> &mut Self {
+        if let Some(Motion::Space(space)) = self.current.as_mut() {
+            space.position = position;
+        }
+        self
+    }
+
+    fn start(&mut self, motion: Motion) -> &mut Self {
+        self.current = Some(motion);
+        self.fading = None;
+        self
+    }
+
+    fn fade_to(&mut self, motion: Motion, duration: f32) -> &mut Self {
         self.fading = self.current.take();
-        self.current = Some(Playing::new(clip));
+        self.current = Some(motion);
         self.fade_duration = duration.max(1e-3);
         self.fade_elapsed = 0.0;
         self
     }
 
-    /// Поставить текущий клип на `time` секунд от начала.
+    /// Поставить текущее движение на `time` секунд от начала. У blend space — секунды
+    /// цикла смеси, в долю цикла они переводятся на ближайшем шаге.
     pub fn seek(&mut self, time: f32) -> &mut Self {
         if let Some(current) = self.current.as_mut() {
-            current.time = time.max(0.0);
+            current.seek(time);
         }
         self
     }
 
-    /// Остановить слой: клипа нет, кости он больше не двигает.
+    /// Остановить слой: движения нет, кости он больше не двигает.
     pub fn stop(&mut self) -> &mut Self {
         self.current = None;
         self.fading = None;
@@ -326,7 +539,7 @@ impl AnimationLayer {
             self.current
                 .iter_mut()
                 .chain(&mut self.fading)
-                .for_each(Playing::unbind);
+                .for_each(Motion::unbind);
         }
         self
     }
@@ -340,13 +553,17 @@ impl AnimationLayer {
         self
     }
 
+    /// Текущий клип; у blend space — клип с наибольшим весом.
     pub fn current_clip(&self) -> Option<&Handle<AnimationClip>> {
-        self.current.as_ref().map(|c| &c.clip)
+        self.current.as_ref()?.lead().map(|(clip, _)| clip)
     }
 
-    /// Время текущего клипа, секунды.
+    /// Время текущего клипа, секунды; у blend space — клипа с наибольшим весом.
     pub fn time(&self) -> f32 {
-        self.current.as_ref().map_or(0.0, |c| c.time)
+        self.current
+            .as_ref()
+            .and_then(Motion::lead)
+            .map_or(0.0, |(_, time)| time)
     }
 
     fn additive(&self) -> Option<AdditiveReference> {
@@ -356,7 +573,7 @@ impl AnimationLayer {
         }
     }
 
-    /// Время слоя на `dt`, его клипы — в `pose`. Возвращает текущий клип и время в нём.
+    /// Время слоя на `dt`, его движения — в `pose`. Возвращает ведущий клип и время в нём.
     fn advance<'a>(
         &mut self,
         dt: f32,
@@ -365,9 +582,13 @@ impl AnimationLayer {
         pose: &mut Pose,
     ) -> Option<(&'a AnimationClip, f32)> {
         let looping = self.looping;
-        let additive = self.additive();
+        let sampling = Sampling {
+            skeleton,
+            mask: &self.mask_weights,
+            additive: self.additive(),
+        };
         self.step = None;
-        // Переход: вес нового клипа растёт от 0 до 1
+        // Переход: вес нового движения растёт от 0 до 1
         let mut weight = 1.0;
         if self.fading.is_some() {
             self.fade_elapsed += dt;
@@ -376,42 +597,17 @@ impl AnimationLayer {
                 self.fading = None;
             }
         }
-        if let Some(fading) = self.fading.as_mut()
-            && let Some(clip) = clips.get_loaded(&fading.clip)
-        {
-            fading.time = advance(fading.time, dt, clip.duration, looping).0;
-            if let Some(skeleton) = skeleton {
-                sample_bones(
-                    clip,
-                    fading,
-                    skeleton,
-                    1.0,
-                    pose,
-                    &self.mask_weights,
-                    additive,
-                );
-            }
+        if let Some(fading) = self.fading.as_mut() {
+            fading.advance(dt, looping, 1.0, clips, sampling, pose);
         }
         let current = self.current.as_mut()?;
-        let clip = clips.get_loaded(&current.clip)?;
-        let from = current.time;
-        let (to, wrapped) = advance(from, dt, clip.duration, looping);
-        current.time = to;
-        if let Some(skeleton) = skeleton {
-            sample_bones(
-                clip,
-                current,
-                skeleton,
-                weight,
-                pose,
-                &self.mask_weights,
-                additive,
-            );
+        let advanced = current.advance(dt, looping, weight, clips, sampling, pose)?;
+        if dt > 0.0
+            && let Some((clip, _)) = current.lead()
+        {
+            self.step = Some((clip.clone(), advanced.step));
         }
-        if dt > 0.0 {
-            self.step = Some(Step { from, to, wrapped });
-        }
-        Some((clip, to))
+        Some((advanced.clip, advanced.time))
     }
 }
 
@@ -506,8 +702,7 @@ impl AnimationPlayer {
 
     /// Клип и время базового слоя — для дорожек свойств.
     pub(crate) fn base(&self) -> Option<(&Handle<AnimationClip>, f32)> {
-        let current = self.layers[0].current.as_ref()?;
-        Some((&current.clip, current.time))
+        self.layers[0].current.as_ref()?.lead()
     }
 
     /// Шаг одного проигрывателя: время, поза, кадр спрайта. Не трогает другие сущности,
@@ -624,11 +819,11 @@ pub(crate) fn send_anim_events(
 ) {
     for (entity, player) in &players {
         for layer in player.layers.iter().filter(|l| l.weight > 0.0) {
-            if let (Some(step), Some(current)) = (layer.step, &layer.current)
-                && let Some(clip) = clips.get_loaded(&current.clip)
+            if let Some((clip, step)) = &layer.step
+                && let Some(clip) = clips.get_loaded(clip)
                 && !clip.events.is_empty()
             {
-                send_events(clip, step, entity, &mut events);
+                send_events(clip, *step, entity, &mut events);
             }
         }
     }
@@ -701,9 +896,9 @@ fn sample_bones(
     skeleton: &Skeleton,
     weight: f32,
     pose: &mut Pose,
-    mask: &[f32],
-    additive: Option<AdditiveReference>,
+    sampling: Sampling,
 ) {
+    let Sampling { mask, additive, .. } = sampling;
     // Пусто — ещё не сопоставлен; другая длина — клип перезагрузился с другими дорожками
     let tracks = clip.bones.len();
     let references = if additive.is_some() { tracks } else { 0 };
@@ -793,7 +988,9 @@ mod tests {
     use super::{
         AdditiveReference, AnimEvent, AnimationPlayer, BoneMask, LayerBlend, SkeletonBones,
     };
+    use crate::BlendSpace;
     use crate::{ScenePlugin, SceneRoot, SceneSpawned, Transform};
+    use engine_math::Vec2;
 
     fn app() -> App {
         let mut app = App::new();
@@ -808,14 +1005,27 @@ mod tests {
     }
 
     /// Кадры с шагом логики 0.5 с: первый кадр без шага, дальше по одному шагу.
+    /// Виртуальные часы тестов: время кадров не зависит от того, сколько тест шёл на деле.
+    #[derive(Resource)]
+    struct Clock(Instant);
+
+    /// `steps` шагов логики по 0.5 с. Первый вызов ставит шаг и делает кадр без шага,
+    /// следующие продолжают с того же виртуального времени.
     fn run_steps(app: &mut App, steps: u32) {
-        app.world_mut()
-            .insert_resource(FixedTime::new(Duration::from_secs_f64(0.5), 4));
-        let start = Instant::now();
-        app.update_at(start);
-        for step in 1..=steps {
-            app.update_at(start + Duration::from_secs_f64(0.5) * step);
+        let step = Duration::from_secs_f64(0.5);
+        let mut now = if let Some(clock) = app.world().get_resource::<Clock>() {
+            clock.0
+        } else {
+            app.world_mut().insert_resource(FixedTime::new(step, 4));
+            let start = Instant::now();
+            app.update_at(start);
+            start
+        };
+        for _ in 0..steps {
+            now += step;
+            app.update_at(now);
         }
+        app.world_mut().insert_resource(Clock(now));
     }
 
     fn add_clip(app: &mut App, clip: AnimationClip) -> Handle<AnimationClip> {
@@ -1138,6 +1348,124 @@ mod tests {
         }
         // На зацикливании — конец этого прохода и начало следующего
         assert_eq!(seen, ["start", "left", "end", "start"], "{seen:?}");
+    }
+
+    /// Развёрнутая лиса: приложение, корень, кости, клипы (Survey, Walk, Run), скелет.
+    fn fox() -> (
+        App,
+        Entity,
+        SkeletonBones,
+        Vec<Handle<AnimationClip>>,
+        Skeleton,
+    ) {
+        let mut app = app();
+        app.update();
+        let gltf = app
+            .world()
+            .resource::<AssetServer>()
+            .load::<Gltf>("models/khronos/Fox/Fox.glb");
+        app.world_mut().spawn(SceneRoot(gltf.clone()));
+        for _ in 0..2000 {
+            app.update();
+            let world = app.world_mut();
+            if world.query::<&SceneSpawned>().iter(world).next().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let animations = app
+            .world()
+            .resource::<Assets<Gltf>>()
+            .get_loaded(&gltf)
+            .unwrap()
+            .animations
+            .clone();
+        let world = app.world_mut();
+        let (root, bones) = world
+            .query::<(Entity, &SkeletonBones)>()
+            .single(world)
+            .map(|(e, b)| (e, b.clone()))
+            .unwrap();
+        let skeleton = world
+            .resource::<Assets<Skeleton>>()
+            .get_loaded(&bones.skeleton)
+            .unwrap()
+            .clone();
+        (app, root, bones, animations, skeleton)
+    }
+
+    #[test]
+    fn space_clips_share_cycle_phase() {
+        let mut app = app();
+        let track = |end: f32| BoneTrack {
+            bone: "arm".to_owned(),
+            curve: BoneCurve::Translation(Keys::linear(
+                vec![0.0, end],
+                vec![Vec3::ZERO, Vec3::X * end * end],
+            )),
+        };
+        // Медленный цикл 2 с (X до 4), быстрый 1 с (X до 1)
+        let slow = add_clip(&mut app, AnimationClip::new("slow").with_bone(track(2.0)));
+        let fast = add_clip(&mut app, AnimationClip::new("fast").with_bone(track(1.0)));
+        let arm = spawn(&mut app, &["arm"], "arm", &slow);
+        let world = app.world_mut();
+        let mut players = world.query::<&mut AnimationPlayer>();
+        players
+            .single_mut(world)
+            .unwrap()
+            .layer_mut(0)
+            .play_space(BlendSpace::line([(0.0, slow), (1.0, fast)]))
+            .set_space_position(Vec2::X * 0.5);
+        // Цикл смеси 1.5 с; за шаг 0.5 с — треть цикла у обоих: медленный на 0.667 с (X 1.333),
+        // быстрый на 0.333 с (X 0.333); поровну — 0.833
+        run_steps(&mut app, 1);
+        let x = app.world().get::<Transform>(arm).unwrap().translation.x;
+        assert!((x - 2.5 / 3.0).abs() < 1e-4, "{x}");
+    }
+
+    /// Плавный разгон: параметр за 4 с идёт от Walk к Run, нога за шаг логики
+    /// поворачивается не больше, чем в самих клипах.
+    #[test]
+    fn fox_accelerates_without_jumps() {
+        let largest_turn = |speed: Box<dyn Fn(f32) -> f32>| {
+            let (mut app, root, bones, animations, skeleton) = fox();
+            let space =
+                BlendSpace::line([(0.0, animations[1].clone()), (1.0, animations[2].clone())]);
+            let mut player = AnimationPlayer::default();
+            player.layer_mut(0).play_space(space);
+            app.world_mut().entity_mut(root).insert(player);
+            app.world_mut()
+                .insert_resource(FixedTime::new(Duration::from_secs_f64(1.0 / 60.0), 4));
+            let leg = bones.entities[usize::from(skeleton.bone("b_LeftLeg01_015").unwrap())];
+            let start = Instant::now();
+            app.update_at(start);
+            let mut previous = None;
+            let mut largest = 0.0_f32;
+            for step in 1..=240_u32 {
+                let t = f32::from(u16::try_from(step).unwrap()) / 60.0;
+                let mut players = app.world_mut().query::<&mut AnimationPlayer>();
+                let world = app.world_mut();
+                players
+                    .get_mut(world, root)
+                    .unwrap()
+                    .layer_mut(0)
+                    .set_space_position(Vec2::X * speed(t));
+                app.update_at(start + Duration::from_secs_f64(f64::from(step) / 60.0));
+                let rotation = app.world().get::<Transform>(leg).unwrap().rotation;
+                if let Some(previous) = previous {
+                    largest = largest.max(rotation.angle_between(previous));
+                }
+                previous = Some(rotation);
+            }
+            largest
+        };
+        let walk = largest_turn(Box::new(|_| 0.0));
+        let run = largest_turn(Box::new(|_| 1.0));
+        let ramp = largest_turn(Box::new(|t| (t / 4.0).min(1.0)));
+        assert!(
+            ramp <= walk.max(run) * 1.05,
+            "разгон {ramp:.4}, ходьба {walk:.4}, бег {run:.4} рад за шаг"
+        );
     }
 
     /// Лиса: база Run, слой Survey с маской верха тела. Ноги как в чистом беге,

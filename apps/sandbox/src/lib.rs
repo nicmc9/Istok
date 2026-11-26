@@ -71,6 +71,8 @@ impl Plugin for SandboxPlugin {
                     scenes::autoplay,
                     scenes::next_clip,
                     scenes::toggle_upper_layer,
+                    scenes::toggle_locomotion,
+                    scenes::drive_locomotion,
                     camera::orbit_camera,
                     report_stats,
                     update_hud,

@@ -10,6 +10,7 @@
 //! - [`ParticleEmitter`] и [`Decal`] — частицы на CPU и проекция текстуры на геометрию.
 
 mod animation;
+mod blend_space;
 mod components;
 mod fx;
 mod gltf_scene;
@@ -23,6 +24,7 @@ pub use animation::{
     AdditiveReference, AnimEvent, AnimationLayer, AnimationPlayer, BoneMask, LayerBlend,
     SkeletonBones,
 };
+pub use blend_space::BlendSpace;
 pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, PointLight,
     SpotLight, Transform, Visibility,

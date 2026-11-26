@@ -11,10 +11,10 @@ use engine_assets::formats::{AnimationClip, Gltf};
 use engine_assets::{AssetPlugin, AssetServer, Assets, Handle};
 use engine_core::{App, CVarSource, CVars, FixedTime, Instant, Stage};
 use engine_ecs::prelude::*;
-use engine_math::Vec3;
+use engine_math::{Vec2, Vec3};
 use engine_scene::{
-    AdditiveReference, AnimationPlayer, BoneMask, LayerBlend, ScenePlugin, SceneRoot, SceneSpawned,
-    Transform,
+    AdditiveReference, AnimationPlayer, BlendSpace, BoneMask, LayerBlend, ScenePlugin, SceneRoot,
+    SceneSpawned, Transform,
 };
 
 const ORC: &str = "models/orc/orc.glb";
@@ -167,6 +167,19 @@ fn steps(c: &mut Criterion) {
             .set_blend(LayerBlend::Additive(AdditiveReference::FirstFrame));
     }
     group.bench_function("animate + аддитив/1000", |b| {
+        b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+    });
+    // АН-08: база — blend space из двух клипов посередине, слоя нет
+    let world = app.world_mut();
+    for mut player in players.iter_mut(world) {
+        let clip = player.current_clip().unwrap().clone();
+        player.layer_mut(1).stop();
+        player
+            .layer_mut(0)
+            .play_space(BlendSpace::line([(0.0, clip.clone()), (1.0, clip)]))
+            .set_space_position(Vec2::X * 0.5);
+    }
+    group.bench_function("blend space из двух клипов/1000", |b| {
         b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
     });
     group.finish();
