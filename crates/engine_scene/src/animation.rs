@@ -14,10 +14,11 @@
 //! При переходе `crossfade` кости смешиваются, а свойства, кадр и события берутся только
 //! у нового клипа.
 
-use engine_assets::formats::{AnimationClip, BoneSample, Skeleton};
+use engine_assets::formats::{AnimationClip, BoneSample, BoneTransform, Skeleton};
 use engine_assets::{Assets, Handle};
 use engine_core::FixedTime;
 use engine_ecs::prelude::*;
+use engine_math::{Quat, Vec3};
 
 use crate::Transform;
 
@@ -43,6 +44,8 @@ pub(crate) struct Playing {
     /// Кость для каждой дорожки костей клипа; `None` — в скелете нет такой кости.
     /// Пусто, пока клип и скелет не загрузились.
     bones: Vec<Option<u16>>,
+    /// Курсор ключа для каждой дорожки костей: с него начинается поиск на следующем шаге.
+    cursors: Vec<usize>,
 }
 
 impl Playing {
@@ -51,8 +54,62 @@ impl Playing {
             clip,
             time: 0.0,
             bones: Vec::new(),
+            cursors: Vec::new(),
         }
     }
+}
+
+/// Поза скелета: локальные трансформы костей отдельными массивами по индексу кости.
+/// Буферы живут в проигрывателе и переиспользуются: в установившемся шаге аллокаций нет.
+#[derive(Debug, Clone, Default)]
+struct Pose {
+    translations: Vec<Vec3>,
+    rotations: Vec<Quat>,
+    scales: Vec<Vec3>,
+    /// Кость двигает хотя бы один клип. Остальные кости в `Transform` не пишутся.
+    driven: Vec<bool>,
+}
+
+impl Pose {
+    /// Поза из файла, ни одна кость не тронута.
+    fn reset(&mut self, rest: &[BoneTransform]) {
+        self.translations.clear();
+        self.rotations.clear();
+        self.scales.clear();
+        self.translations.extend(rest.iter().map(|b| b.translation));
+        self.rotations.extend(rest.iter().map(|b| b.rotation));
+        self.scales.extend(rest.iter().map(|b| b.scale));
+        self.driven.clear();
+        self.driven.resize(rest.len(), false);
+    }
+
+    /// Значение дорожки в кость. `weight < 1` — смешивание с тем, что уже в позе
+    /// (поза из файла или предыдущий клип при переходе).
+    fn write(&mut self, bone: usize, sample: BoneSample, weight: f32) {
+        match sample {
+            BoneSample::Translation(v) => {
+                let t = &mut self.translations[bone];
+                *t = t.lerp(v, weight);
+            }
+            BoneSample::Rotation(q) => {
+                let r = &mut self.rotations[bone];
+                *r = r.lerp(q, weight);
+            }
+            BoneSample::Scale(v) => {
+                let s = &mut self.scales[bone];
+                *s = s.lerp(v, weight);
+            }
+        }
+        self.driven[bone] = true;
+    }
+}
+
+/// Шаг времени текущего клипа — для событий.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    from: f32,
+    to: f32,
+    wrapped: bool,
 }
 
 /// Проигрыватель клипов на сущности. Кости — если на ней есть [`SkeletonBones`]
@@ -61,11 +118,14 @@ impl Playing {
 pub struct AnimationPlayer {
     pub(crate) current: Option<Playing>,
     /// Предыдущий клип во время перехода: доигрывает с убывающим весом.
-    fading: Option<(Playing, f32)>,
+    fading: Option<Playing>,
     fade_duration: f32,
     fade_elapsed: f32,
     /// Кадр спрайта текущего клипа: номер и UV. `None`, пока кадр не выбран.
     sprite: Option<(usize, [f32; 4])>,
+    pose: Pose,
+    /// Последний шаг текущего клипа; `None` — время не шло.
+    step: Option<Step>,
     pub speed: f32,
     pub paused: bool,
     pub looping: bool,
@@ -79,6 +139,8 @@ impl Default for AnimationPlayer {
             fade_duration: 0.0,
             fade_elapsed: 0.0,
             sprite: None,
+            pose: Pose::default(),
+            step: None,
             speed: 1.0,
             paused: false,
             looping: true,
@@ -114,7 +176,7 @@ impl AnimationPlayer {
         if self.current.as_ref().is_some_and(|c| c.clip == clip) {
             return self;
         }
-        self.fading = self.current.take().map(|playing| (playing, 1.0));
+        self.fading = self.current.take();
         self.current = Some(Playing::new(clip));
         self.fade_duration = duration.max(1e-3);
         self.fade_elapsed = 0.0;
@@ -134,64 +196,128 @@ impl AnimationPlayer {
     pub fn sprite_frame(&self) -> Option<(usize, [f32; 4])> {
         self.sprite
     }
-}
 
-pub(crate) fn animate(
-    fixed: Res<FixedTime>,
-    clips: Res<Assets<AnimationClip>>,
-    skeletons: Res<Assets<Skeleton>>,
-    mut players: Query<(Entity, &mut AnimationPlayer, Option<&SkeletonBones>)>,
-    mut transforms: Query<&mut Transform>,
-    mut events: MessageWriter<AnimEvent>,
-) {
-    let _zone = tracing::trace_span!("animate").entered();
-    for (entity, mut player, bones) in &mut players {
-        let dt = if player.paused {
-            0.0
-        } else {
-            fixed.step_secs() * player.speed
-        };
-        let looping = player.looping;
-        let skeleton = bones.and_then(|b| skeletons.get_loaded(&b.skeleton).map(|s| (b, s)));
+    /// Шаг одного проигрывателя: время, поза, кадр спрайта. Не трогает другие сущности,
+    /// поэтому проигрыватели считаются параллельно.
+    fn advance(&mut self, step: f32, clips: &Assets<AnimationClip>, skeleton: Option<&Skeleton>) {
+        let dt = if self.paused { 0.0 } else { step * self.speed };
+        let looping = self.looping;
+        self.step = None;
+        if let Some(skeleton) = skeleton {
+            self.pose.reset(skeleton.rest_pose());
+        }
 
         // Переход: вес нового клипа растёт от 0 до 1
         let mut weight = 1.0;
-        if player.fading.is_some() {
-            player.fade_elapsed += dt;
-            weight = (player.fade_elapsed / player.fade_duration).min(1.0);
+        if self.fading.is_some() {
+            self.fade_elapsed += dt;
+            weight = (self.fade_elapsed / self.fade_duration).min(1.0);
             if weight >= 1.0 {
-                player.fading = None;
+                self.fading = None;
             }
         }
-        // [Rust] `as_mut()` — меняем значение внутри Option, не вынимая его
-        if let Some((fading, _)) = player.fading.as_mut()
+        if let Some(fading) = self.fading.as_mut()
             && let Some(clip) = clips.get_loaded(&fading.clip)
         {
             fading.time = advance(fading.time, dt, clip.duration, looping).0;
-            if let Some((bones, skeleton)) = skeleton {
-                apply_bones(clip, fading, skeleton, 1.0, bones, &mut transforms);
+            if let Some(skeleton) = skeleton {
+                sample_bones(clip, fading, skeleton, 1.0, &mut self.pose);
             }
         }
-        // [Rust] Разбираем `Mut<AnimationPlayer>` на поля: иначе нельзя одновременно
-        // держать `current` и менять `sprite`
-        let player = &mut *player;
-        let Some(current) = player.current.as_mut() else {
-            continue;
+        let Some(current) = self.current.as_mut() else {
+            return;
         };
         let Some(clip) = clips.get_loaded(&current.clip) else {
-            continue;
+            return;
         };
         let from = current.time;
-        let (time, wrapped) = advance(from, dt, clip.duration, looping);
-        current.time = time;
-        if let Some((bones, skeleton)) = skeleton {
-            apply_bones(clip, current, skeleton, weight, bones, &mut transforms);
+        let (to, wrapped) = advance(from, dt, clip.duration, looping);
+        current.time = to;
+        if let Some(skeleton) = skeleton {
+            sample_bones(clip, current, skeleton, weight, &mut self.pose);
         }
         if let Some(track) = &clip.sprite {
-            player.sprite = track.frame_at(time);
+            self.sprite = track.frame_at(to);
         }
         if dt > 0.0 {
-            send_events(clip, from, time, wrapped, entity, &mut events);
+            self.step = Some(Step { from, to, wrapped });
+        }
+    }
+}
+
+/// Шаг логики: время и позы всех проигрывателей, параллельно.
+pub(crate) fn sample_poses(
+    fixed: Res<FixedTime>,
+    clips: Res<Assets<AnimationClip>>,
+    skeletons: Res<Assets<Skeleton>>,
+    mut players: Query<(&mut AnimationPlayer, Option<&SkeletonBones>)>,
+) {
+    let _zone = tracing::trace_span!("sample_poses").entered();
+    let step = fixed.step_secs();
+    // [Rust] par_iter_mut делит проигрыватели на пачки по потокам пула ECS. Замыкание
+    // получает только свой проигрыватель и общие ресурсы на чтение — гонок нет
+    players.par_iter_mut().for_each(|(mut player, bones)| {
+        let skeleton = bones.and_then(|b| skeletons.get_loaded(&b.skeleton));
+        player.advance(step, &clips, skeleton);
+    });
+}
+
+/// Кость скелета: чей проигрыватель её двигает и её индекс в позе. Ставит
+/// `link_bones`, когда на сущности появляется [`SkeletonBones`].
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct BoneOf {
+    player: Entity,
+    index: u16,
+}
+
+/// Помечает кости новых скелетов: так позы пишутся параллельно по костям, без `unsafe`.
+pub(crate) fn link_bones(
+    mut commands: Commands,
+    skeletons: Query<(Entity, &SkeletonBones), Changed<SkeletonBones>>,
+) {
+    for (player, bones) in &skeletons {
+        for (index, &bone) in bones.entities.iter().enumerate() {
+            let Ok(index) = u16::try_from(index) else {
+                break;
+            };
+            commands.entity(bone).try_insert(BoneOf { player, index });
+        }
+    }
+}
+
+/// Позы — в `Transform` костей, по одной записи на кость, параллельно.
+pub(crate) fn write_poses(
+    players: Query<&AnimationPlayer>,
+    mut bones: Query<(&BoneOf, &mut Transform)>,
+) {
+    let _zone = tracing::trace_span!("write_poses").entered();
+    // [Rust] Каждая кость меняет только свой `Transform`; проигрыватели — только чтение
+    bones.par_iter_mut().for_each(|(bone, mut transform)| {
+        let Ok(player) = players.get(bone.player) else {
+            return;
+        };
+        let pose = &player.pose;
+        let index = usize::from(bone.index);
+        if pose.driven.get(index).copied().unwrap_or(false) {
+            transform.translation = pose.translations[index];
+            transform.rotation = pose.rotations[index];
+            transform.scale = pose.scales[index];
+        }
+    });
+}
+
+/// События текущих клипов — сообщениями.
+pub(crate) fn send_anim_events(
+    clips: Res<Assets<AnimationClip>>,
+    players: Query<(Entity, &AnimationPlayer)>,
+    mut events: MessageWriter<AnimEvent>,
+) {
+    for (entity, player) in &players {
+        if let (Some(step), Some(current)) = (player.step, &player.current)
+            && let Some(clip) = clips.get_loaded(&current.clip)
+            && !clip.events.is_empty()
+        {
+            send_events(clip, step, entity, &mut events);
         }
     }
 }
@@ -213,12 +339,11 @@ pub(crate) fn advance(time: f32, dt: f32, duration: f32, looping: bool) -> (f32,
 /// Шаг длиннее клипа, смешивание и обратный ход — АН-11.
 fn send_events(
     clip: &AnimationClip,
-    from: f32,
-    to: f32,
-    wrapped: bool,
+    step: Step,
     entity: Entity,
     out: &mut MessageWriter<AnimEvent>,
 ) {
+    let Step { from, to, wrapped } = step;
     let mut send = |range: &dyn Fn(f32) -> bool| {
         for event in clip.events.iter().filter(|e| range(e.time)) {
             out.write(AnimEvent {
@@ -255,35 +380,30 @@ fn bind(clip: &AnimationClip, skeleton: &Skeleton) -> Vec<Option<u16>> {
     bones
 }
 
-/// Записывает дорожки костей в трансформы. `weight < 1` — смешивание с текущим значением
-/// (его уже записал предыдущий клип).
-fn apply_bones(
+/// Дорожки костей клипа — в позу.
+fn sample_bones(
     clip: &AnimationClip,
     playing: &mut Playing,
     skeleton: &Skeleton,
     weight: f32,
-    bones: &SkeletonBones,
-    transforms: &mut Query<&mut Transform>,
+    pose: &mut Pose,
 ) {
     // Пусто — ещё не сопоставлен; другая длина — клип перезагрузился с другими дорожками
     if playing.bones.len() != clip.bones.len() {
         playing.bones = bind(clip, skeleton);
+        playing.cursors = vec![0; clip.bones.len()];
     }
-    for (track, bone) in clip.bones.iter().zip(&playing.bones) {
-        let Some(&entity) = bone.and_then(|b| bones.entities.get(usize::from(b))) else {
+    let tracks = clip
+        .bones
+        .iter()
+        .zip(&playing.bones)
+        .zip(&mut playing.cursors);
+    for ((track, bone), cursor) in tracks {
+        let Some(bone) = bone.map(usize::from).filter(|&b| b < pose.driven.len()) else {
             continue;
         };
-        let (Ok(mut transform), Some(sample)) =
-            (transforms.get_mut(entity), track.sample(playing.time))
-        else {
-            continue;
-        };
-        match sample {
-            BoneSample::Translation(v) => {
-                transform.translation = transform.translation.lerp(v, weight);
-            }
-            BoneSample::Rotation(q) => transform.rotation = transform.rotation.slerp(q, weight),
-            BoneSample::Scale(v) => transform.scale = transform.scale.lerp(v, weight),
+        if let Some(sample) = track.sample_with(playing.time, cursor) {
+            pose.write(bone, sample, weight);
         }
     }
 }
@@ -388,6 +508,42 @@ mod tests {
         assert!((x(first) - 5.0).abs() < 1e-3, "{}", x(first));
         assert!((x(second) - 5.0).abs() < 1e-3, "{}", x(second));
         assert!(x(other).abs() < 1e-6, "чужая кость не двигается");
+    }
+
+    #[test]
+    fn crossfade_blends_poses() {
+        let mut app = app();
+        let hold = |x: f32| {
+            AnimationClip::new("hold").with_bone(BoneTrack {
+                bone: "arm".to_owned(),
+                curve: BoneCurve::Translation(Keys::step(vec![0.0, 1.0], vec![Vec3::X * x; 2])),
+            })
+        };
+        let left = add_clip(&mut app, hold(0.0));
+        let right = add_clip(&mut app, hold(10.0));
+        let arm = spawn(&mut app, &["root", "arm"], "arm", &left);
+        app.world_mut()
+            .insert_resource(FixedTime::new(Duration::from_secs_f64(0.5), 4));
+        let at = |seconds: f64| Instant::now() + Duration::from_secs_f64(seconds);
+        let start = at(0.0);
+        let x = |app: &App| app.world().get::<Transform>(arm).unwrap().translation.x;
+        app.update_at(start);
+        app.update_at(start + Duration::from_secs_f64(0.5));
+        assert!(x(&app).abs() < 1e-3);
+
+        let world = app.world_mut();
+        let mut players = world.query::<&mut AnimationPlayer>();
+        players.single_mut(world).unwrap().crossfade(right, 1.0);
+        // Переход 1 с, шаг 0.5 с: на первом шаге вес нового клипа 0.5, на втором — 1
+        app.update_at(start + Duration::from_secs_f64(1.0));
+        assert!(
+            (x(&app) - 5.0).abs() < 1e-3,
+            "середина перехода: {}",
+            x(&app)
+        );
+        app.update_at(start + Duration::from_secs_f64(1.5));
+        let x = x(&app);
+        assert!((x - 10.0).abs() < 1e-3, "переход закончен: {x}");
     }
 
     #[test]

@@ -102,6 +102,20 @@ impl<T: Animatable> Keys<T> {
     /// Значение в момент `time`. За границами — крайний ключ. `None` — ключей нет
     /// или значений меньше, чем нужно ключам.
     pub fn sample(&self, time: f32) -> Option<T> {
+        // Курсора нет: начинаем с конца, оттуда сразу двоичный поиск
+        let mut cursor = usize::MAX;
+        self.sample_with(time, &mut cursor, T::interpolate)
+    }
+
+    /// Как [`Self::sample`], но ключ ищется от `cursor` — места прошлой выборки. Время
+    /// обычно сдвигается на долю интервала, поэтому ключ находится за пару сравнений,
+    /// а не двоичным поиском. `lerp` — смешивание соседних ключей.
+    pub fn sample_with(
+        &self,
+        time: f32,
+        cursor: &mut usize,
+        lerp: fn(T, T, f32) -> T,
+    ) -> Option<T> {
         let per_key = if self.interpolation == Interpolation::CubicSpline {
             3
         } else {
@@ -110,13 +124,13 @@ impl<T: Animatable> Keys<T> {
         if self.values.len() < self.times.len() * per_key {
             return None;
         }
-        let (index, t, dt) = locate(&self.times, time)?;
+        let (index, t, dt) = locate(&self.times, time, cursor)?;
         let last = self.times.len() - 1;
         let values = &self.values;
         Some(match self.interpolation {
             Interpolation::Step => values[index],
             Interpolation::Linear if index >= last => values[last],
-            Interpolation::Linear => values[index].interpolate(values[index + 1], t),
+            Interpolation::Linear => lerp(values[index], values[index + 1], t),
             Interpolation::CubicSpline if index >= last => values[last * 3 + 1],
             Interpolation::CubicSpline => {
                 // Ключ i: [касательная входа, значение, касательная выхода].
@@ -146,24 +160,48 @@ impl<T: Animatable> Keys<T> {
 }
 
 /// Индекс ключа слева, доля пути до следующего (0..1) и длина интервала.
-fn locate(times: &[f32], time: f32) -> Option<(usize, f32, f32)> {
+/// `cursor` — индекс прошлого раза; обновляется.
+fn locate(times: &[f32], time: f32, cursor: &mut usize) -> Option<(usize, f32, f32)> {
+    /// Сколько ключей пройти вперёд, прежде чем перейти на двоичный поиск.
+    const SCAN: usize = 4;
     let last = times.len().checked_sub(1)?;
     if time <= times[0] || last == 0 {
+        *cursor = 0;
         return Some((0, 0.0, 0.0));
     }
     if time >= times[last] {
+        *cursor = last;
         return Some((last, 0.0, 0.0));
     }
-    // [Rust] partition_point — двоичный поиск первого элемента, для которого условие ложно
-    let next = times.partition_point(|&t| t <= time);
-    let index = next - 1;
-    let dt = times[next] - times[index];
+    // Здесь last ≥ 1 и times[0] < time < times[last]: ответ в 0..last
+    let mut index = (*cursor).min(last - 1);
+    if times[index] <= time {
+        let mut steps = 0;
+        while times[index + 1] <= time && steps < SCAN {
+            index += 1;
+            steps += 1;
+        }
+        if times[index + 1] <= time {
+            index = binary(times, time);
+        }
+    } else {
+        // Время ушло назад (зацикливание, seek)
+        index = binary(times, time);
+    }
+    *cursor = index;
+    let dt = times[index + 1] - times[index];
     let t = if dt > 0.0 {
         (time - times[index]) / dt
     } else {
         0.0
     };
     Some((index, t, dt))
+}
+
+/// Ключ слева от `time`. [Rust] `partition_point` — двоичный поиск первого элемента,
+/// для которого условие ложно.
+fn binary(times: &[f32], time: f32) -> usize {
+    times.partition_point(|&t| t <= time) - 1
 }
 
 // ---------------------------------------------------------------------------------------
@@ -196,10 +234,24 @@ pub struct BoneTrack {
 
 impl BoneTrack {
     pub fn sample(&self, time: f32) -> Option<BoneSample> {
+        let mut cursor = usize::MAX;
+        self.sample_with(time, &mut cursor)
+    }
+
+    /// Выборка с курсором ключа (см. [`Keys::sample_with`]). Поворот между ключами —
+    /// нормализованный lerp, а не slerp: у костей ключи плотные, разница не видна,
+    /// а тригонометрии нет (так делают ozz-animation и ACL).
+    pub fn sample_with(&self, time: f32, cursor: &mut usize) -> Option<BoneSample> {
         Some(match &self.curve {
-            BoneCurve::Translation(keys) => BoneSample::Translation(keys.sample(time)?),
-            BoneCurve::Rotation(keys) => BoneSample::Rotation(keys.sample(time)?),
-            BoneCurve::Scale(keys) => BoneSample::Scale(keys.sample(time)?),
+            BoneCurve::Translation(keys) => {
+                BoneSample::Translation(keys.sample_with(time, cursor, Vec3::lerp)?)
+            }
+            BoneCurve::Rotation(keys) => {
+                BoneSample::Rotation(keys.sample_with(time, cursor, Quat::lerp)?)
+            }
+            BoneCurve::Scale(keys) => {
+                BoneSample::Scale(keys.sample_with(time, cursor, Vec3::lerp)?)
+            }
         })
     }
 
@@ -547,6 +599,23 @@ mod tests {
             Interpolation::CubicSpline,
         );
         assert!((keys.sample(1.0).unwrap() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cursor_matches_binary_search() {
+        let times: Vec<f32> = (0..50_u16).map(|i| f32::from(i) * 0.1).collect();
+        let values: Vec<f32> = (0..50_u16).map(|i| f32::from(i * i)).collect();
+        let keys = Keys::linear(times, values);
+        let mut cursor = 0;
+        // Вперёд мелкими и крупными шагами, назад, за границы
+        for time in [0.0, 0.05, 0.12, 0.13, 0.9, 2.47, 1.0, -1.0, 4.95, 7.0, 0.31] {
+            let expected = keys.sample(time);
+            assert_eq!(
+                keys.sample_with(time, &mut cursor, f32::interpolate),
+                expected,
+                "{time}"
+            );
+        }
     }
 
     #[test]

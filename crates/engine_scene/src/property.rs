@@ -21,16 +21,21 @@ use crate::AnimationPlayer;
 /// Выполняется после `animate`: время клипа на этом шаге уже известно.
 pub(crate) fn apply_properties(
     world: &mut World,
+    players: &mut bevy_ecs::query::QueryState<(Entity, &AnimationPlayer)>,
     mut playing: Local<Vec<(Entity, Handle<AnimationClip>, f32)>>,
 ) {
     let _zone = tracing::trace_span!("apply_properties").entered();
     // Список проигрывателей копируем: писать в компоненты, пока идёт запрос, нельзя.
-    // [Rust] `Local` — состояние системы между вызовами, ёмкость вектора не теряется
+    // [Rust] `Local` и `&mut QueryState` — состояние системы между вызовами: ёмкость
+    // вектора и разобранный запрос не создаются заново каждый шаг
     playing.clear();
-    let mut players = world.query::<(Entity, &AnimationPlayer)>();
+    let clips = world.resource::<Assets<AnimationClip>>();
     playing.extend(players.iter(world).filter_map(|(entity, player)| {
         let current = player.current.as_ref()?;
-        Some((entity, current.clip.clone(), current.time))
+        let has_properties = clips
+            .get_loaded(&current.clip)
+            .is_some_and(|clip| !clip.properties.is_empty());
+        has_properties.then(|| (entity, current.clip.clone(), current.time))
     }));
     if playing.is_empty() {
         return;

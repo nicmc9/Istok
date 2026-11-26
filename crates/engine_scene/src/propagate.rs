@@ -2,45 +2,68 @@ use engine_ecs::prelude::*;
 
 use crate::{GlobalTransform, Transform, Visibility};
 
+type Nodes<'w, 's> =
+    Query<'w, 's, (&'static Transform, &'static mut GlobalTransform), With<ChildOf>>;
+
 /// Мировые матрицы: от корней иерархии к листьям. Публичная — для бенчмарков и тестов.
-/// Мировые матрицы: от корней иерархии к листьям. Скрытый родитель скрывает потомков.
+///
+/// Корни идут параллельно, каждый поток обходит своё поддерево.
 pub fn propagate_transforms(
     mut roots: Query<
         (Entity, &Transform, &mut GlobalTransform, Option<&Children>),
         Without<ChildOf>,
     >,
-    mut nodes: Query<(&Transform, &mut GlobalTransform, Option<&Children>), With<ChildOf>>,
+    nodes: Nodes,
+    parents: Query<&ChildOf>,
+    children: Query<&Children>,
 ) {
     let _zone = tracing::trace_span!("propagate_transforms").entered();
-    for (_, transform, mut global, children) in &mut roots {
-        let matrix = transform.to_matrix();
-        global.0 = matrix;
-        if let Some(children) = children {
-            for &child in children {
-                propagate_recursive(child, &matrix, &mut nodes);
+    roots
+        .par_iter_mut()
+        .for_each(|(root, transform, mut global, root_children)| {
+            let matrix = transform.to_matrix();
+            global.0 = matrix;
+            for &child in root_children.into_iter().flatten() {
+                propagate_recursive(root, child, &matrix, &nodes, &parents, &children);
             }
-        }
-    }
+        });
 }
 
-// [Rust] Здесь Query передаётся по `&mut` в рекурсию. Borrow checker разрешает это, потому что
-// в каждый момент времени изменяется ровно одна сущность — компоненты не пересекаются.
+// [Rust] Дети читаются отдельным запросом: `Children` не входит в `nodes`, поэтому список
+// детей можно обходить, пока меняются трансформы, — без копии списка на каждом узле.
 fn propagate_recursive(
+    parent: Entity,
     entity: Entity,
-    parent: &engine_math::Mat4,
-    nodes: &mut Query<(&Transform, &mut GlobalTransform, Option<&Children>), With<ChildOf>>,
+    parent_matrix: &engine_math::Mat4,
+    nodes: &Nodes,
+    parents: &Query<&ChildOf>,
+    children: &Query<&Children>,
 ) {
-    let (matrix, children) = {
-        let Ok((transform, mut global, children)) = nodes.get_mut(entity) else {
-            return;
-        };
-        let matrix = *parent * transform.to_matrix();
-        global.0 = matrix;
-        // Копируем список детей, чтобы отпустить заимствование nodes перед рекурсией
-        (matrix, children.map(|c| c.to_vec()))
+    // Сущность меняет только тот, кто пришёл от её настоящего родителя. Список детей и
+    // `ChildOf` могут разойтись лишь при ошибке в иерархии — тогда лучше упасть, чем
+    // дать двум потокам писать в одну сущность.
+    let Ok(child_of) = parents.get(entity) else {
+        return;
     };
-    for child in children.into_iter().flatten() {
-        propagate_recursive(child, &matrix, nodes);
+    assert_eq!(
+        child_of.parent(),
+        parent,
+        "иерархия сломана: {entity} в списке детей {parent}, но его родитель другой"
+    );
+    // SAFETY: у сущности один родитель (`ChildOf`), и это `parent` — проверено выше.
+    // Обход идёт от корней вниз, корень обходит один поток, поэтому до этой сущности
+    // доходит ровно один вызов, и изменяемая ссылка на её `GlobalTransform` одна.
+    // Корни (`Without<ChildOf>`) в `nodes` не входят — с запросом корней не пересекаемся.
+    #[allow(unsafe_code)]
+    let Ok((transform, mut global)) = (unsafe { nodes.get_unchecked(entity) }) else {
+        return;
+    };
+    let matrix = *parent_matrix * transform.to_matrix();
+    global.0 = matrix;
+    if let Ok(list) = children.get(entity) {
+        for &child in list {
+            propagate_recursive(entity, child, &matrix, nodes, parents, children);
+        }
     }
 }
 

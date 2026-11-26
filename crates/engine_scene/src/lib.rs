@@ -54,7 +54,15 @@ impl Plugin for ScenePlugin {
             .add_message::<animation::AnimEvent>()
             .add_systems(
                 Stage::FixedUpdate,
-                (animation::animate, property::apply_properties, fx::simulate).chain(),
+                (
+                    animation::link_bones,
+                    animation::sample_poses,
+                    animation::write_poses,
+                    animation::send_anim_events,
+                    property::apply_properties,
+                    fx::simulate,
+                )
+                    .chain(),
             )
             .add_systems(
                 Stage::PostUpdate,
