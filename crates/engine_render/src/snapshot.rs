@@ -24,6 +24,9 @@ pub(crate) struct FrameSnapshot {
     pub lines: Vec<crate::debug_draw::LineVertex>,
     /// Матрицы костей всех скелетных мешей кадра подряд; `DrawItem::skin` — начало своих.
     pub joints: Vec<Mat4>,
+    /// Те же матрицы на предыдущем шаге логики, в том же порядке. Рендер смешивает их
+    /// с `joints` по `alpha`, иначе скелет на частом экране движется ступеньками.
+    pub prev_joints: Vec<Mat4>,
     pub ui: crate::ui::UiFrame,
     /// Вершины глифов текста (в мире и поверх кадра).
     pub text: crate::text::TextFrame,
@@ -101,6 +104,19 @@ impl FrameSnapshot {
     pub fn interpolated_clear_color(&self, alpha: f32) -> Color {
         self.prev_clear_color.lerp(self.clear_color, alpha)
     }
+}
+
+/// Матрица кости между шагами логики: покомпонентно, без разложения на TRS.
+///
+/// Разложение со slerp стоит ~100 нс на матрицу — на тысячу скелетов это миллисекунды
+/// в потоке рендера. За один шаг кость поворачивается на градусы, и покомпонентная
+/// смесь почти не «сжимает» поворот (на 10° — меньше 0.4 %). Скиннинг в шейдере
+/// и так смешивает матрицы соседних костей покомпонентно.
+pub(crate) fn interpolate_joint(prev: &Mat4, curr: &Mat4, alpha: f32) -> Mat4 {
+    if alpha >= 1.0 {
+        return *curr;
+    }
+    *prev + (*curr - *prev) * alpha
 }
 
 /// Интерполяция трансформа: позиция и масштаб линейно, поворот — сферически (slerp).

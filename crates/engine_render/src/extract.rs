@@ -111,23 +111,51 @@ pub(crate) fn resend_assets(
 /// Максимум костей на скелет — размер массива в шейдере.
 pub(crate) const MAX_JOINTS: usize = 256;
 
-/// Матрицы костей: мировая матрица кости × обратная матрица привязки.
+/// Матрицы костей одного скелетного меша на двух последних шагах логики.
+#[derive(Debug, Default)]
+struct JointHistory {
+    prev: Vec<Mat4>,
+    curr: Vec<Mat4>,
+}
+
+impl JointHistory {
+    /// Новые матрицы текущего шага. Если с прошлого раза был шаг логики, текущие
+    /// становятся предыдущими. У нового меша предыдущие = текущим: без рывка в первом кадре.
+    /// Буферы меняются местами, а не копируются — выделений в установившемся режиме нет.
+    fn advance(&mut self, stepped: bool, matrices: impl Iterator<Item = Mat4>) {
+        if stepped {
+            std::mem::swap(&mut self.prev, &mut self.curr);
+        }
+        self.curr.clear();
+        self.curr.extend(matrices);
+        if self.prev.len() != self.curr.len() {
+            self.prev.clone_from(&self.curr);
+        }
+    }
+}
+
+/// Матрицы костей: мировая матрица кости × обратная матрица привязки — в снимок,
+/// текущий и предыдущий шаг.
 fn push_joints(
-    joints: &mut Vec<Mat4>,
+    snapshot: &mut crate::snapshot::FrameSnapshot,
+    history: &mut JointHistory,
+    stepped: bool,
     skin: &SkinnedMesh,
     globals: &Query<&GlobalTransform>,
 ) -> (u32, u32) {
-    let start = u32::try_from(joints.len()).unwrap_or(u32::MAX);
-    for (entity, inverse_bind) in skin
+    let matrices = skin
         .joints
         .iter()
         .zip(&skin.inverse_bind_matrices)
         .take(MAX_JOINTS)
-    {
-        let global = globals.get(*entity).map_or(Mat4::IDENTITY, |g| g.0);
-        joints.push(global * *inverse_bind);
-    }
-    let count = u32::try_from(joints.len()).unwrap_or(u32::MAX) - start;
+        .map(|(entity, inverse_bind)| {
+            globals.get(*entity).map_or(Mat4::IDENTITY, |g| g.0) * *inverse_bind
+        });
+    history.advance(stepped, matrices);
+    let start = u32::try_from(snapshot.joints.len()).unwrap_or(u32::MAX);
+    snapshot.joints.extend_from_slice(&history.curr);
+    snapshot.prev_joints.extend_from_slice(&history.prev);
+    let count = u32::try_from(history.curr.len()).unwrap_or(u32::MAX);
     (start, count)
 }
 
@@ -136,6 +164,8 @@ fn push_joints(
 pub(crate) struct InterpolationState {
     steps: u64,
     transforms: HashMap<Entity, (Mat4, Mat4)>,
+    /// Матрицы костей скелетных мешей на двух шагах.
+    skins: HashMap<Entity, JointHistory>,
     /// `None` до первого кадра: тогда «предыдущий» цвет = текущему, иначе фон первых
     /// кадров смешивался бы с нулевым (прозрачным чёрным) цветом.
     clear_color: Option<(crate::Color, crate::Color)>,
@@ -214,6 +244,7 @@ pub(crate) fn extract_frame(
 
     snapshot.draws.clear();
     snapshot.joints.clear();
+    snapshot.prev_joints.clear();
     for (entity, mesh3d, global, skinned) in &objects {
         if !is_visible(entity, &visibility) {
             continue;
@@ -224,7 +255,10 @@ pub(crate) fn extract_frame(
         let (prev, curr) = state.update(entity, global.0, stepped);
         let skin = skinned
             .filter(|_| mesh.primitives.iter().any(|p| !p.joints.is_empty()))
-            .map(|skin| push_joints(&mut snapshot.joints, skin, &globals));
+            .map(|skin| {
+                let history = state.skins.entry(entity).or_default();
+                push_joints(snapshot, history, stepped, skin, &globals)
+            });
         for (index, _) in mesh.primitives.iter().enumerate() {
             snapshot.draws.push(DrawItem {
                 mesh: mesh3d.mesh.id(),
@@ -249,6 +283,7 @@ pub(crate) fn extract_frame(
         state
             .transforms
             .retain(|entity, _| objects.contains(*entity) || cameras.contains(*entity));
+        state.skins.retain(|entity, _| objects.contains(*entity));
     }
 }
 
@@ -297,4 +332,34 @@ fn extract_lights(
                 shadows: light.shadows,
             }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JointHistory;
+    use engine_math::{Mat4, Vec3};
+
+    fn at(x: f32) -> Mat4 {
+        Mat4::from_translation(Vec3::X * x)
+    }
+
+    #[test]
+    fn joint_history_lags_one_step() {
+        let mut history = JointHistory::default();
+        history.advance(false, [at(1.0)].into_iter());
+        assert_eq!(history.prev, [at(1.0)], "новый меш — без рывка");
+        history.advance(true, [at(2.0)].into_iter());
+        assert_eq!((history.prev[0], history.curr[0]), (at(1.0), at(2.0)));
+        // Кадр без шага логики: предыдущие не сдвигаются
+        history.advance(false, [at(2.0)].into_iter());
+        assert_eq!((history.prev[0], history.curr[0]), (at(1.0), at(2.0)));
+    }
+
+    #[test]
+    fn joints_blend_between_steps() {
+        let blend = crate::snapshot::interpolate_joint;
+        assert_eq!(blend(&at(0.0), &at(4.0), 0.25), at(1.0));
+        assert_eq!(blend(&at(0.0), &at(4.0), 1.0), at(4.0));
+        assert_eq!(blend(&at(0.0), &at(4.0), 0.0), at(0.0));
+    }
 }

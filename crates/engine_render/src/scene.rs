@@ -976,7 +976,8 @@ impl SceneRenderer {
             } else {
                 model
             };
-            let joint_slot = skin.map(|(start, count)| self.joint_slot(snapshot, start, count));
+            let joint_slot =
+                skin.map(|(start, count)| self.joint_slot(snapshot, start, count, alpha));
             let distance = (world_bounds.center() - camera_position).length_squared();
             self.entries.push(DrawEntry {
                 index,
@@ -994,33 +995,35 @@ impl SceneRenderer {
 
     /// Слот матриц скелета: один на скелет, даже если у меша несколько примитивов.
     /// Со storage матрицы лежат подряд. Без него слот дополняется до размера uniform.
-    fn joint_slot(&mut self, snapshot: &FrameSnapshot, start: u32, count: u32) -> u32 {
+    /// Матрицы смешиваются между двумя шагами логики по `alpha` (АН-05).
+    fn joint_slot(&mut self, snapshot: &FrameSnapshot, start: u32, count: u32, alpha: f32) -> u32 {
         if let Some(&slot) = self.joint_slots.get(&start) {
             return slot;
         }
-        let matrices = &snapshot.joints[start as usize..(start + count) as usize];
-        if self.joints.storage() {
+        let range = start as usize..(start + count) as usize;
+        let matrices = snapshot.joints[range.clone()]
+            .iter()
+            .zip(&snapshot.prev_joints[range])
+            .map(|(curr, prev)| crate::snapshot::interpolate_joint(prev, curr, alpha));
+        let slot = if self.joints.storage() {
             let matrices_before =
                 self.joint_data.len() / usize::try_from(MATRIX_SIZE).unwrap_or(64);
-            let offset = u32::try_from(matrices_before).unwrap_or(0);
-            self.joint_slots.insert(start, offset);
-            for matrix in matrices {
-                self.joint_data
-                    .extend_from_slice(bytemuck::bytes_of(&matrix.to_cols_array_2d()));
-            }
-            return offset;
-        }
-        let slot = u32::try_from(self.joint_slots.len()).unwrap_or(0);
+            u32::try_from(matrices_before).unwrap_or(0)
+        } else {
+            u32::try_from(self.joint_slots.len()).unwrap_or(0)
+        };
         self.joint_slots.insert(start, slot);
         let begin = self.joint_data.len();
         for matrix in matrices {
             self.joint_data
                 .extend_from_slice(bytemuck::bytes_of(&matrix.to_cols_array_2d()));
         }
-        self.joint_data.resize(
-            begin + usize::try_from(self.joint_stride).unwrap_or(16384),
-            0,
-        );
+        if !self.joints.storage() {
+            self.joint_data.resize(
+                begin + usize::try_from(self.joint_stride).unwrap_or(16384),
+                0,
+            );
+        }
         slot
     }
 
