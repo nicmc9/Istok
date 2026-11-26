@@ -12,7 +12,10 @@ use engine_assets::{AssetPlugin, AssetServer, Assets, Handle};
 use engine_core::{App, CVarSource, CVars, FixedTime, Instant, Stage};
 use engine_ecs::prelude::*;
 use engine_math::Vec3;
-use engine_scene::{AnimationPlayer, BoneMask, ScenePlugin, SceneRoot, SceneSpawned, Transform};
+use engine_scene::{
+    AdditiveReference, AnimationPlayer, BoneMask, LayerBlend, ScenePlugin, SceneRoot, SceneSpawned,
+    Transform,
+};
 
 const ORC: &str = "models/orc/orc.glb";
 
@@ -153,6 +156,17 @@ fn steps(c: &mut Criterion) {
             .set_mask(Some(BoneMask::subtree("mixamorig:Spine")));
     }
     group.bench_function("animate + слой верха тела/1000", |b| {
+        b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+    });
+    // АН-07: тот же слой аддитивом на всё тело
+    let world = app.world_mut();
+    for mut player in players.iter_mut(world) {
+        player
+            .layer_mut(1)
+            .set_mask(None)
+            .set_blend(LayerBlend::Additive(AdditiveReference::FirstFrame));
+    }
+    group.bench_function("animate + аддитив/1000", |b| {
         b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
     });
     group.finish();

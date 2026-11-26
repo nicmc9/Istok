@@ -14,7 +14,7 @@
 //! При переходе `crossfade` кости смешиваются, а свойства, кадр и события берутся только
 //! у нового клипа.
 
-use engine_assets::formats::{AnimationClip, BoneSample, BoneTransform, Skeleton};
+use engine_assets::formats::{AnimationClip, BoneCurve, BoneSample, BoneTransform, Skeleton};
 use engine_assets::{Assets, Handle};
 use engine_core::FixedTime;
 use engine_ecs::prelude::*;
@@ -46,6 +46,8 @@ pub(crate) struct Playing {
     bones: Vec<Option<u16>>,
     /// Курсор ключа для каждой дорожки костей: с него начинается поиск на следующем шаге.
     cursors: Vec<usize>,
+    /// Опорное значение каждой дорожки для аддитивного слоя; пусто у обычного.
+    references: Vec<BoneSample>,
 }
 
 impl Playing {
@@ -55,7 +57,14 @@ impl Playing {
             time: 0.0,
             bones: Vec::new(),
             cursors: Vec::new(),
+            references: Vec::new(),
         }
+    }
+
+    /// Сопоставить дорожки заново на следующем шаге (сменился режим слоя).
+    fn unbind(&mut self) {
+        self.bones.clear();
+        self.references.clear();
     }
 }
 
@@ -81,6 +90,35 @@ impl Pose {
         self.scales.extend(rest.iter().map(|b| b.scale));
         self.driven.clear();
         self.driven.resize(rest.len(), false);
+    }
+
+    /// Нулевая разница для аддитивного слоя: сдвиг 0, поворот и масштаб единичные.
+    fn reset_identity(&mut self, bones: usize) {
+        self.translations.clear();
+        self.rotations.clear();
+        self.scales.clear();
+        self.translations.resize(bones, Vec3::ZERO);
+        self.rotations.resize(bones, Quat::IDENTITY);
+        self.scales.resize(bones, Vec3::ONE);
+        self.driven.clear();
+        self.driven.resize(bones, false);
+    }
+
+    /// Прибавляет разницу аддитивного слоя к костям, которые он двигает: поворот — справа,
+    /// в пространстве кости; сдвиг — сложением; масштаб — умножением. Вес тянет разницу
+    /// от нулевой к полной.
+    fn accumulate(&mut self, layer: &Pose, weight: f32, mask: &[f32]) {
+        for (bone, _) in layer.driven.iter().enumerate().filter(|(_, d)| **d) {
+            let w = weight * mask.get(bone).copied().unwrap_or(1.0);
+            if w <= 0.0 {
+                continue;
+            }
+            self.translations[bone] += layer.translations[bone] * w;
+            let rotation = Quat::IDENTITY.lerp(layer.rotations[bone], w);
+            self.rotations[bone] = (self.rotations[bone] * rotation).normalize();
+            self.scales[bone] *= Vec3::ONE.lerp(layer.scales[bone], w);
+            self.driven[bone] = true;
+        }
     }
 
     /// Копия значений другой позы, ни одна кость не тронута: слой считается поверх
@@ -170,6 +208,27 @@ impl BoneMask {
     }
 }
 
+/// Как слой ложится на нижние.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LayerBlend {
+    /// Заменяет нижние слои на костях маски (с весом слоя).
+    #[default]
+    Override,
+    /// Прибавляет к нижним слоям разницу между клипом и опорной позой: дыхание, отдача,
+    /// наклон поверх любой позы.
+    Additive(AdditiveReference),
+}
+
+/// Относительно чего считается разница аддитивного клипа.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AdditiveReference {
+    /// Первый кадр самого клипа (как по умолчанию в Unity и Unreal).
+    #[default]
+    FirstFrame,
+    /// Поза скелета из файла.
+    RestPose,
+}
+
 /// Шаг времени текущего клипа — для событий.
 #[derive(Debug, Clone, Copy)]
 struct Step {
@@ -192,6 +251,7 @@ pub struct AnimationLayer {
     mask: Option<BoneMask>,
     /// Вес каждой кости по маске; пусто — ещё не разрешена для скелета.
     mask_weights: Vec<f32>,
+    blend: LayerBlend,
     /// Последний шаг текущего клипа; `None` — время не шло.
     step: Option<Step>,
     /// Вес слоя: 0 — не влияет, 1 — заменяет нижние слои на костях маски.
@@ -208,6 +268,7 @@ impl Default for AnimationLayer {
             fade_elapsed: 0.0,
             mask: None,
             mask_weights: Vec::new(),
+            blend: LayerBlend::Override,
             step: None,
             weight: 1.0,
             looping: true,
@@ -257,6 +318,23 @@ impl AnimationLayer {
         self
     }
 
+    /// Заменять нижние слои или прибавлять к ним. У базового слоя не действует.
+    pub fn set_blend(&mut self, blend: LayerBlend) -> &mut Self {
+        if self.blend != blend {
+            self.blend = blend;
+            // Опорные значения дорожек зависят от режима
+            self.current
+                .iter_mut()
+                .chain(&mut self.fading)
+                .for_each(Playing::unbind);
+        }
+        self
+    }
+
+    pub fn blend(&self) -> LayerBlend {
+        self.blend
+    }
+
     pub fn set_weight(&mut self, weight: f32) -> &mut Self {
         self.weight = weight.clamp(0.0, 1.0);
         self
@@ -271,6 +349,13 @@ impl AnimationLayer {
         self.current.as_ref().map_or(0.0, |c| c.time)
     }
 
+    fn additive(&self) -> Option<AdditiveReference> {
+        match self.blend {
+            LayerBlend::Override => None,
+            LayerBlend::Additive(reference) => Some(reference),
+        }
+    }
+
     /// Время слоя на `dt`, его клипы — в `pose`. Возвращает текущий клип и время в нём.
     fn advance<'a>(
         &mut self,
@@ -280,6 +365,7 @@ impl AnimationLayer {
         pose: &mut Pose,
     ) -> Option<(&'a AnimationClip, f32)> {
         let looping = self.looping;
+        let additive = self.additive();
         self.step = None;
         // Переход: вес нового клипа растёт от 0 до 1
         let mut weight = 1.0;
@@ -295,7 +381,15 @@ impl AnimationLayer {
         {
             fading.time = advance(fading.time, dt, clip.duration, looping).0;
             if let Some(skeleton) = skeleton {
-                sample_bones(clip, fading, skeleton, 1.0, pose, &self.mask_weights);
+                sample_bones(
+                    clip,
+                    fading,
+                    skeleton,
+                    1.0,
+                    pose,
+                    &self.mask_weights,
+                    additive,
+                );
             }
         }
         let current = self.current.as_mut()?;
@@ -304,7 +398,15 @@ impl AnimationLayer {
         let (to, wrapped) = advance(from, dt, clip.duration, looping);
         current.time = to;
         if let Some(skeleton) = skeleton {
-            sample_bones(clip, current, skeleton, weight, pose, &self.mask_weights);
+            sample_bones(
+                clip,
+                current,
+                skeleton,
+                weight,
+                pose,
+                &self.mask_weights,
+                additive,
+            );
         }
         if dt > 0.0 {
             self.step = Some(Step { from, to, wrapped });
@@ -438,10 +540,17 @@ impl AnimationPlayer {
                     None => layer.mask_weights = vec![1.0; skeleton.len()],
                 }
             }
-            layer_pose.start_from(&self.pose);
-            layer.advance(dt, clips, Some(skeleton), layer_pose);
-            self.pose
-                .overlay(layer_pose, layer.weight, &layer.mask_weights);
+            if layer.additive().is_some() {
+                layer_pose.reset_identity(skeleton.len());
+                layer.advance(dt, clips, Some(skeleton), layer_pose);
+                self.pose
+                    .accumulate(layer_pose, layer.weight, &layer.mask_weights);
+            } else {
+                layer_pose.start_from(&self.pose);
+                layer.advance(dt, clips, Some(skeleton), layer_pose);
+                self.pose
+                    .overlay(layer_pose, layer.weight, &layer.mask_weights);
+            }
         }
     }
 }
@@ -584,7 +693,8 @@ fn bind(clip: &AnimationClip, skeleton: &Skeleton) -> Vec<Option<u16>> {
 }
 
 /// Дорожки костей клипа — в позу. Кости с весом 0 в маске слоя пропускаются: их значение
-/// всё равно не попадёт в итог. Пустая маска — все кости.
+/// всё равно не попадёт в итог. Пустая маска — все кости. `additive` — в позу идёт
+/// разница с опорным значением дорожки.
 fn sample_bones(
     clip: &AnimationClip,
     playing: &mut Playing,
@@ -592,18 +702,24 @@ fn sample_bones(
     weight: f32,
     pose: &mut Pose,
     mask: &[f32],
+    additive: Option<AdditiveReference>,
 ) {
     // Пусто — ещё не сопоставлен; другая длина — клип перезагрузился с другими дорожками
-    if playing.bones.len() != clip.bones.len() {
+    let tracks = clip.bones.len();
+    let references = if additive.is_some() { tracks } else { 0 };
+    if playing.bones.len() != tracks || playing.references.len() != references {
         playing.bones = bind(clip, skeleton);
-        playing.cursors = vec![0; clip.bones.len()];
+        playing.cursors = vec![0; tracks];
+        playing.references = additive.map_or_else(Vec::new, |reference| {
+            references_of(clip, &playing.bones, skeleton, reference)
+        });
     }
     let tracks = clip
         .bones
         .iter()
         .zip(&playing.bones)
         .zip(&mut playing.cursors);
-    for ((track, bone), cursor) in tracks {
+    for (index, ((track, bone), cursor)) in tracks.enumerate() {
         let Some(bone) = bone.map(usize::from).filter(|&b| b < pose.driven.len()) else {
             continue;
         };
@@ -611,8 +727,56 @@ fn sample_bones(
             continue;
         }
         if let Some(sample) = track.sample_with(playing.time, cursor) {
+            let sample = match playing.references.get(index) {
+                Some(&reference) => difference(sample, reference),
+                None => sample,
+            };
             pose.write(bone, sample, weight);
         }
+    }
+}
+
+/// Опорное значение каждой дорожки: её первый кадр или поза кости из файла.
+fn references_of(
+    clip: &AnimationClip,
+    bones: &[Option<u16>],
+    skeleton: &Skeleton,
+    reference: AdditiveReference,
+) -> Vec<BoneSample> {
+    clip.bones
+        .iter()
+        .zip(bones)
+        .map(|(track, bone)| {
+            let rest = bone
+                .and_then(|b| skeleton.rest_pose().get(usize::from(b)).copied())
+                .unwrap_or_default();
+            let from_rest = match track.curve {
+                BoneCurve::Translation(_) => BoneSample::Translation(rest.translation),
+                BoneCurve::Rotation(_) => BoneSample::Rotation(rest.rotation),
+                BoneCurve::Scale(_) => BoneSample::Scale(rest.scale),
+            };
+            match reference {
+                AdditiveReference::FirstFrame => track.sample(0.0).unwrap_or(from_rest),
+                AdditiveReference::RestPose => from_rest,
+            }
+        })
+        .collect()
+}
+
+/// Разница значения с опорным, в пространстве кости (как в ozz-animation): поворот
+/// `ref⁻¹ · q`, сдвиг `t − ref`, масштаб `s / ref`.
+fn difference(sample: BoneSample, reference: BoneSample) -> BoneSample {
+    match (sample, reference) {
+        (BoneSample::Translation(v), BoneSample::Translation(r)) => BoneSample::Translation(v - r),
+        (BoneSample::Rotation(q), BoneSample::Rotation(r)) => {
+            BoneSample::Rotation((r.inverse() * q).normalize())
+        }
+        (BoneSample::Scale(s), BoneSample::Scale(r)) => {
+            // Нулевой масштаб в опорной позе — разницы нет
+            let r = Vec3::select(r.cmpeq(Vec3::ZERO), Vec3::ONE, r);
+            BoneSample::Scale(s / r)
+        }
+        _ => sample,
     }
 }
 
@@ -626,7 +790,9 @@ mod tests {
     use engine_ecs::prelude::*;
     use engine_math::Vec3;
 
-    use super::{AnimEvent, AnimationPlayer, BoneMask, SkeletonBones};
+    use super::{
+        AdditiveReference, AnimEvent, AnimationPlayer, BoneMask, LayerBlend, SkeletonBones,
+    };
     use crate::{ScenePlugin, SceneRoot, SceneSpawned, Transform};
 
     fn app() -> App {
@@ -787,6 +953,110 @@ mod tests {
         run_steps(&mut app, 1);
         assert!((x(&app, 2) - 5.5).abs() < 1e-4, "{}", x(&app, 2));
         assert!((x(&app, 3) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn additive_layer_adds_difference_to_walk() {
+        use engine_math::Quat;
+        let mut app = app();
+        let walk_rotation = Quat::from_rotation_y(0.7);
+        let walk = AnimationClip::new("walk")
+            .with_bone(BoneTrack {
+                bone: "arm".to_owned(),
+                curve: BoneCurve::Rotation(Keys::step(vec![0.0, 1.0], vec![walk_rotation; 2])),
+            })
+            .with_bone(BoneTrack {
+                bone: "arm".to_owned(),
+                curve: BoneCurve::Translation(Keys::step(vec![0.0, 1.0], vec![Vec3::X; 2])),
+            })
+            .with_bone(BoneTrack {
+                bone: "leg".to_owned(),
+                curve: BoneCurve::Translation(Keys::step(vec![0.0, 1.0], vec![Vec3::Z; 2])),
+            });
+        // Аддитив: опорный кадр — наклон 0.2 по Z, через 0.5 с — ещё 0.5 по X; сдвиг +1 по Y
+        let reference = Quat::from_rotation_z(0.2);
+        let lean = Quat::from_rotation_x(0.5);
+        let breathe = AnimationClip::new("breathe")
+            .with_bone(BoneTrack {
+                bone: "arm".to_owned(),
+                curve: BoneCurve::Rotation(Keys::step(
+                    vec![0.0, 0.5, 1.0],
+                    vec![reference, reference * lean, reference],
+                )),
+            })
+            .with_bone(BoneTrack {
+                bone: "arm".to_owned(),
+                curve: BoneCurve::Translation(Keys::step(
+                    vec![0.0, 0.5, 1.0],
+                    vec![Vec3::Y * 4.0, Vec3::Y * 5.0, Vec3::Y * 4.0],
+                )),
+            });
+        let walk = add_clip(&mut app, walk);
+        let breathe = add_clip(&mut app, breathe);
+        let arm = spawn(&mut app, &["arm", "leg"], "arm", &walk);
+        let leg = {
+            let world = app.world_mut();
+            let bones = world.query::<&SkeletonBones>().single(world).unwrap();
+            bones.entities[1]
+        };
+        let world = app.world_mut();
+        let mut players = world.query::<&mut AnimationPlayer>();
+        players
+            .single_mut(world)
+            .unwrap()
+            .layer_mut(1)
+            .play(breathe)
+            .set_blend(LayerBlend::Additive(AdditiveReference::FirstFrame));
+
+        // Шаг 0.5 с: аддитив на втором ключе — разница `lean` и +1 по Y
+        run_steps(&mut app, 1);
+        let get = |app: &App, e: Entity| *app.world().get::<Transform>(e).unwrap();
+        let arm_pose = get(&app, arm);
+        assert!(
+            arm_pose.rotation.dot(walk_rotation * lean).abs() > 0.9999,
+            "поворот ходьбы × разница"
+        );
+        assert!(
+            (arm_pose.translation - (Vec3::X + Vec3::Y)).length() < 1e-5,
+            "сдвиг ходьбы + разница"
+        );
+        assert_eq!(
+            get(&app, leg).translation,
+            Vec3::Z,
+            "кость без аддитива — как в ходьбе"
+        );
+
+        // Половинный вес: половина разницы
+        let world = app.world_mut();
+        players
+            .single_mut(world)
+            .unwrap()
+            .layer_mut(1)
+            .set_weight(0.5)
+            .seek(0.0);
+        run_steps(&mut app, 1);
+        let half = Quat::IDENTITY.slerp(lean, 0.5);
+        let arm_pose = get(&app, arm);
+        assert!(arm_pose.rotation.dot(walk_rotation * half).abs() > 0.9999);
+        assert!((arm_pose.translation - (Vec3::X + Vec3::Y * 0.5)).length() < 1e-5);
+    }
+
+    #[test]
+    fn rest_pose_reference_uses_skeleton() {
+        use super::{BoneSample, references_of};
+        let rest = BoneTransform {
+            translation: Vec3::Y,
+            ..BoneTransform::default()
+        };
+        let skeleton = Skeleton::new([("arm".to_owned(), None, rest)]);
+        let clip = AnimationClip::new("c").with_bone(BoneTrack {
+            bone: "arm".to_owned(),
+            curve: BoneCurve::Translation(Keys::step(vec![0.0], vec![Vec3::X])),
+        });
+        let rest_ref = references_of(&clip, &[Some(0)], &skeleton, AdditiveReference::RestPose);
+        let first = references_of(&clip, &[Some(0)], &skeleton, AdditiveReference::FirstFrame);
+        assert_eq!(rest_ref, [BoneSample::Translation(Vec3::Y)]);
+        assert_eq!(first, [BoneSample::Translation(Vec3::X)]);
     }
 
     #[test]

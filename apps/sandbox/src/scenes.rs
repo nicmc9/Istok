@@ -8,7 +8,7 @@ use engine::assets::formats::{
 };
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
-use engine::scene::{AnimationPlayer, BoneMask, SkeletonBones};
+use engine::scene::{AdditiveReference, AnimationPlayer, BoneMask, LayerBlend, SkeletonBones};
 
 use crate::camera::OrbitCamera;
 
@@ -644,8 +644,10 @@ pub fn next_clip(
     }
 }
 
-/// L — верх тела из первого клипа файла поверх базового (слой с маской, АН-06).
-/// Видно у лисы: N до бега, потом L — ноги бегут, голова и спина осматриваются (Survey).
+/// L — второй слой из первого клипа файла по кругу: верх тела поверх базового клипа
+/// (маска, АН-06) → аддитив на всё тело (АН-07) → выключен.
+/// Видно у лисы: N до бега, потом L — ноги бегут, спина и голова осматриваются (Survey);
+/// второе L — бег с покачиванием Survey поверх.
 pub fn toggle_upper_layer(
     input: Res<Input>,
     gltfs: Res<Assets<Gltf>>,
@@ -659,14 +661,21 @@ pub fn toggle_upper_layer(
             continue;
         };
         let layer = player.layer_mut(1);
-        if layer.current_clip().is_some() {
-            layer.stop();
-            engine::log::info!("Слой верха тела выключен");
-        } else {
+        let additive = LayerBlend::Additive(AdditiveReference::FirstFrame);
+        if layer.current_clip().is_none() {
             // Корни верха тела у лисы и у орка (Mixamo)
             let upper = BoneMask::subtree("b_Spine01_02").and_subtree("mixamorig:Spine");
-            layer.play(clip.clone()).set_mask(Some(upper));
-            engine::log::info!("Слой верха тела включён");
+            layer
+                .play(clip.clone())
+                .set_blend(LayerBlend::Override)
+                .set_mask(Some(upper));
+            engine::log::info!("Слой: верх тела");
+        } else if layer.blend() == LayerBlend::Override {
+            layer.set_blend(additive).set_mask(None);
+            engine::log::info!("Слой: аддитив на всё тело");
+        } else {
+            layer.stop();
+            engine::log::info!("Слой выключен");
         }
     }
 }
