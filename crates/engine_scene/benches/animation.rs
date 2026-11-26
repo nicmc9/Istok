@@ -1,0 +1,147 @@
+//! Анимация скелета до переделки (АН-01): N орков из `assets/models/orc/orc.glb`
+//! (69 костей, клип — 53 канала по 236 ключей, линейные), как в сцене `orcs` sandbox.
+//!
+//! - выборка: все каналы клипа один раз, без ECS;
+//! - `animate`: шаг логики — выборка и запись в `Transform` костей всех орков;
+//! - `animate` + трансформы: шаг и `PostUpdate` — мировые матрицы всех узлов;
+//! - шаг целиком: кадр с одним шагом логики (всё вместе плюс служебные системы).
+
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use engine_assets::formats::{AnimationClip, Gltf};
+use engine_assets::{AssetPlugin, AssetServer, Assets, Handle};
+use engine_core::{App, CVarSource, CVars, FixedTime, Instant, Stage};
+use engine_ecs::prelude::*;
+use engine_math::Vec3;
+use engine_scene::{AnimationPlayer, ScenePlugin, SceneRoot, SceneSpawned, Transform};
+
+const ORC: &str = "models/orc/orc.glb";
+
+/// Приложение со сценой: `count` орков, каждый на своей фазе клипа.
+fn orcs(count: usize) -> App {
+    let mut app = App::new();
+    {
+        let mut cvars = app.world_mut().resource_mut::<CVars>();
+        // Бенчмарк запускается из папки крейта
+        cvars
+            .set("assets.root", "../../assets", CVarSource::LaunchArguments)
+            .unwrap();
+        cvars
+            .set("assets.strict", "true", CVarSource::LaunchArguments)
+            .unwrap();
+    }
+    app.add_plugin(engine_net::NetPlugin)
+        .add_plugin(AssetPlugin)
+        .add_plugin(ScenePlugin);
+    app.update();
+
+    let gltf: Handle<Gltf> = app.world().resource::<AssetServer>().load(ORC);
+    #[allow(clippy::cast_precision_loss)]
+    for index in 0..count {
+        app.world_mut().spawn((
+            SceneRoot(gltf.clone()),
+            Transform::from_translation(Vec3::new(index as f32 * 3.0, 0.0, 0.0)),
+        ));
+    }
+    for _ in 0..5000 {
+        app.update();
+        let world = app.world_mut();
+        let spawned = world
+            .query_filtered::<(), With<SceneSpawned>>()
+            .iter(world)
+            .count();
+        if spawned == count {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    // Как `autoplay` в sandbox: первый клип, фазы разведены золотым сечением
+    let clip = clip_of(&app, &gltf);
+    let duration = app
+        .world()
+        .resource::<Assets<AnimationClip>>()
+        .get_loaded(&clip)
+        .unwrap()
+        .duration;
+    let world = app.world_mut();
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<SceneSpawned>>()
+        .iter(world)
+        .collect();
+    assert_eq!(roots.len(), count, "орки не развернулись");
+    #[allow(clippy::cast_precision_loss)]
+    for (index, root) in roots.into_iter().enumerate() {
+        let mut player = AnimationPlayer::default();
+        player.play(clip.clone());
+        player.seek((index as f32 * 0.618_034).fract() * duration);
+        world.entity_mut(root).insert(player);
+    }
+    app.update();
+    app
+}
+
+fn clip_of(app: &App, gltf: &Handle<Gltf>) -> Handle<AnimationClip> {
+    let gltfs = app.world().resource::<Assets<Gltf>>();
+    gltfs.get_loaded(gltf).unwrap().animations[0].clone()
+}
+
+fn sampling(c: &mut Criterion) {
+    let app = orcs(1);
+    let gltf = app.world().resource::<AssetServer>().load::<Gltf>(ORC);
+    let handle = app
+        .world()
+        .resource::<Assets<AnimationClip>>()
+        .get_loaded(&clip_of(&app, &gltf))
+        .unwrap()
+        .clone();
+    let mut time = 0.0_f32;
+    c.bench_function(
+        "анимация: выборка клипа орка (53 канала)",
+        |b| {
+            b.iter(|| {
+                time = (time + 1.0 / 60.0) % handle.duration;
+                for channel in &handle.channels {
+                    std::hint::black_box(channel.sample(std::hint::black_box(time)));
+                }
+            });
+        },
+    );
+}
+
+fn steps(c: &mut Criterion) {
+    let mut group = c.benchmark_group("анимация орков (69 костей)");
+    for count in [10, 100, 1000] {
+        let mut app = orcs(count);
+        // `animate` берёт шаг из `FixedTime`; расписание запускаем напрямую
+        group.bench_with_input(BenchmarkId::new("animate", count), &count, |b, _| {
+            b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+        });
+        group.bench_with_input(
+            BenchmarkId::new("animate + трансформы", count),
+            &count,
+            |b, _| {
+                b.iter(|| {
+                    app.world_mut().run_schedule(Stage::FixedUpdate);
+                    app.world_mut().run_schedule(Stage::PostUpdate);
+                });
+            },
+        );
+        // Ровно один шаг логики на кадр
+        let step = app.world().resource::<FixedTime>().step();
+        let mut now = Instant::now();
+        group.bench_with_input(
+            BenchmarkId::new("шаг целиком", count),
+            &count,
+            |b, _| {
+                b.iter(|| {
+                    now += step;
+                    app.update_at(now);
+                });
+            },
+        );
+    }
+    group.finish();
+}
+
+criterion_group!(benches, sampling, steps);
+criterion_main!(benches);

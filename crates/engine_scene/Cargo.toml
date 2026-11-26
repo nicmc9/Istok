@@ -24,3 +24,8 @@ engine_net = { workspace = true }
 [[bench]]
 name = "transforms"
 harness = false
+
+# АН-01: анимация 10/100/1000 орков. Нужен `assets/models/orc/orc.glb`
+[[bench]]
+name = "animation"
+harness = false
