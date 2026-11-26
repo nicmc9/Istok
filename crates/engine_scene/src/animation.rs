@@ -83,8 +83,18 @@ impl Pose {
         self.driven.resize(rest.len(), false);
     }
 
+    /// Копия значений другой позы, ни одна кость не тронута: слой считается поверх
+    /// результата нижних слоёв.
+    fn start_from(&mut self, below: &Pose) {
+        self.translations.clone_from(&below.translations);
+        self.rotations.clone_from(&below.rotations);
+        self.scales.clone_from(&below.scales);
+        self.driven.clear();
+        self.driven.resize(below.driven.len(), false);
+    }
+
     /// Значение дорожки в кость. `weight < 1` — смешивание с тем, что уже в позе
-    /// (поза из файла или предыдущий клип при переходе).
+    /// (поза из файла, нижний слой или предыдущий клип при переходе).
     fn write(&mut self, bone: usize, sample: BoneSample, weight: f32) {
         match sample {
             BoneSample::Translation(v) => {
@@ -102,6 +112,62 @@ impl Pose {
         }
         self.driven[bone] = true;
     }
+
+    /// Подмешивает кости, которые двигает слой, с весом слоя × вес кости в маске.
+    fn overlay(&mut self, layer: &Pose, weight: f32, mask: &[f32]) {
+        for (bone, _) in layer.driven.iter().enumerate().filter(|(_, d)| **d) {
+            let w = weight * mask.get(bone).copied().unwrap_or(1.0);
+            if w <= 0.0 {
+                continue;
+            }
+            self.translations[bone] = self.translations[bone].lerp(layer.translations[bone], w);
+            self.rotations[bone] = self.rotations[bone].lerp(layer.rotations[bone], w);
+            self.scales[bone] = self.scales[bone].lerp(layer.scales[bone], w);
+            self.driven[bone] = true;
+        }
+    }
+}
+
+/// Какие кости двигает слой: поддеревья скелета от названных костей.
+///
+/// ```ignore
+/// BoneMask::subtree("mixamorig:Spine") // верх тела: позвоночник, руки, голова
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BoneMask {
+    roots: Vec<String>,
+}
+
+impl BoneMask {
+    /// Кость и все её потомки.
+    pub fn subtree(bone: impl Into<String>) -> Self {
+        Self {
+            roots: vec![bone.into()],
+        }
+    }
+
+    /// Ещё одно поддерево.
+    #[must_use]
+    pub fn and_subtree(mut self, bone: impl Into<String>) -> Self {
+        self.roots.push(bone.into());
+        self
+    }
+
+    /// Вес каждой кости скелета: 1 — в маске, 0 — нет. Родитель в скелете раньше
+    /// потомка, поэтому хватает одного прохода.
+    fn resolve(&self, skeleton: &Skeleton, weights: &mut Vec<f32>) {
+        weights.clear();
+        for (bone, (name, parent)) in skeleton.names().iter().zip(skeleton.parents()).enumerate() {
+            let inherited = parent.map_or(0.0, |p| weights[usize::from(p)]);
+            let own = if self.roots.iter().any(|r| r == name) {
+                1.0
+            } else {
+                0.0
+            };
+            debug_assert_eq!(weights.len(), bone);
+            weights.push(f32::max(inherited, own));
+        }
+    }
 }
 
 /// Шаг времени текущего клипа — для событий.
@@ -112,63 +178,49 @@ struct Step {
     wrapped: bool,
 }
 
-/// Проигрыватель клипов на сущности. Кости — если на ней есть [`SkeletonBones`]
-/// (корень развёрнутой сцены glTF). В сцену не пишется: это состояние проигрывания.
-#[derive(Component, Debug, Clone)]
-pub struct AnimationPlayer {
-    pub(crate) current: Option<Playing>,
+/// Слой анимации: свой клип, свой переход, вес и маска костей.
+///
+/// Слой 0 — база, он двигает весь скелет. Слои выше считаются поверх результата нижних
+/// и подмешиваются с весом `weight` × вес кости в маске (как override-слои в Unreal и Unity).
+#[derive(Debug, Clone)]
+pub struct AnimationLayer {
+    current: Option<Playing>,
     /// Предыдущий клип во время перехода: доигрывает с убывающим весом.
     fading: Option<Playing>,
     fade_duration: f32,
     fade_elapsed: f32,
-    /// Кадр спрайта текущего клипа: номер и UV. `None`, пока кадр не выбран.
-    sprite: Option<(usize, [f32; 4])>,
-    pose: Pose,
+    mask: Option<BoneMask>,
+    /// Вес каждой кости по маске; пусто — ещё не разрешена для скелета.
+    mask_weights: Vec<f32>,
     /// Последний шаг текущего клипа; `None` — время не шло.
     step: Option<Step>,
-    pub speed: f32,
-    pub paused: bool,
+    /// Вес слоя: 0 — не влияет, 1 — заменяет нижние слои на костях маски.
+    pub weight: f32,
     pub looping: bool,
 }
 
-impl Default for AnimationPlayer {
+impl Default for AnimationLayer {
     fn default() -> Self {
         Self {
             current: None,
             fading: None,
             fade_duration: 0.0,
             fade_elapsed: 0.0,
-            sprite: None,
-            pose: Pose::default(),
+            mask: None,
+            mask_weights: Vec::new(),
             step: None,
-            speed: 1.0,
-            paused: false,
+            weight: 1.0,
             looping: true,
         }
     }
 }
 
-impl AnimationPlayer {
-    /// Проигрыватель, который сразу играет клип.
-    pub fn new(clip: Handle<AnimationClip>) -> Self {
-        let mut player = Self::default();
-        player.play(clip);
-        player
-    }
-
+impl AnimationLayer {
     /// Сразу переключиться на клип.
     pub fn play(&mut self, clip: Handle<AnimationClip>) -> &mut Self {
         self.current = Some(Playing::new(clip));
         self.fading = None;
-        self.sprite = None;
         self
-    }
-
-    /// Поставить текущий клип на `time` секунд от начала. Дальше время идёт как обычно.
-    pub fn seek(&mut self, time: f32) {
-        if let Some(current) = self.current.as_mut() {
-            current.time = time.max(0.0);
-        }
     }
 
     /// Плавно перейти на клип за `duration` секунд.
@@ -183,6 +235,33 @@ impl AnimationPlayer {
         self
     }
 
+    /// Поставить текущий клип на `time` секунд от начала.
+    pub fn seek(&mut self, time: f32) -> &mut Self {
+        if let Some(current) = self.current.as_mut() {
+            current.time = time.max(0.0);
+        }
+        self
+    }
+
+    /// Остановить слой: клипа нет, кости он больше не двигает.
+    pub fn stop(&mut self) -> &mut Self {
+        self.current = None;
+        self.fading = None;
+        self
+    }
+
+    /// Какие кости двигает слой. `None` — все. У базового слоя маска не действует.
+    pub fn set_mask(&mut self, mask: Option<BoneMask>) -> &mut Self {
+        self.mask = mask;
+        self.mask_weights.clear();
+        self
+    }
+
+    pub fn set_weight(&mut self, weight: f32) -> &mut Self {
+        self.weight = weight.clamp(0.0, 1.0);
+        self
+    }
+
     pub fn current_clip(&self) -> Option<&Handle<AnimationClip>> {
         self.current.as_ref().map(|c| &c.clip)
     }
@@ -192,21 +271,16 @@ impl AnimationPlayer {
         self.current.as_ref().map_or(0.0, |c| c.time)
     }
 
-    /// Номер и UV кадра спрайта, когда у клипа есть кадры и проигрыватель уже выбрал один.
-    pub fn sprite_frame(&self) -> Option<(usize, [f32; 4])> {
-        self.sprite
-    }
-
-    /// Шаг одного проигрывателя: время, поза, кадр спрайта. Не трогает другие сущности,
-    /// поэтому проигрыватели считаются параллельно.
-    fn advance(&mut self, step: f32, clips: &Assets<AnimationClip>, skeleton: Option<&Skeleton>) {
-        let dt = if self.paused { 0.0 } else { step * self.speed };
+    /// Время слоя на `dt`, его клипы — в `pose`. Возвращает текущий клип и время в нём.
+    fn advance<'a>(
+        &mut self,
+        dt: f32,
+        clips: &'a Assets<AnimationClip>,
+        skeleton: Option<&Skeleton>,
+        pose: &mut Pose,
+    ) -> Option<(&'a AnimationClip, f32)> {
         let looping = self.looping;
         self.step = None;
-        if let Some(skeleton) = skeleton {
-            self.pose.reset(skeleton.rest_pose());
-        }
-
         // Переход: вес нового клипа растёт от 0 до 1
         let mut weight = 1.0;
         if self.fading.is_some() {
@@ -221,26 +295,153 @@ impl AnimationPlayer {
         {
             fading.time = advance(fading.time, dt, clip.duration, looping).0;
             if let Some(skeleton) = skeleton {
-                sample_bones(clip, fading, skeleton, 1.0, &mut self.pose);
+                sample_bones(clip, fading, skeleton, 1.0, pose, &self.mask_weights);
             }
         }
-        let Some(current) = self.current.as_mut() else {
-            return;
-        };
-        let Some(clip) = clips.get_loaded(&current.clip) else {
-            return;
-        };
+        let current = self.current.as_mut()?;
+        let clip = clips.get_loaded(&current.clip)?;
         let from = current.time;
         let (to, wrapped) = advance(from, dt, clip.duration, looping);
         current.time = to;
         if let Some(skeleton) = skeleton {
-            sample_bones(clip, current, skeleton, weight, &mut self.pose);
-        }
-        if let Some(track) = &clip.sprite {
-            self.sprite = track.frame_at(to);
+            sample_bones(clip, current, skeleton, weight, pose, &self.mask_weights);
         }
         if dt > 0.0 {
             self.step = Some(Step { from, to, wrapped });
+        }
+        Some((clip, to))
+    }
+}
+
+/// Проигрыватель клипов на сущности: слои от базового вверх. Кости — если на ней есть
+/// [`SkeletonBones`] (корень развёрнутой сцены glTF). В сцену не пишется: это состояние
+/// проигрывания.
+///
+/// ```ignore
+/// let mut player = AnimationPlayer::new(run);
+/// player.layer_mut(1).play(attack).set_mask(Some(BoneMask::subtree("mixamorig:Spine")));
+/// ```
+///
+/// `play`, `crossfade` и `seek` самого проигрывателя работают с базовым слоем.
+/// Свойства и кадр спрайта берутся из базового слоя, события — из всех слоёв с весом.
+#[derive(Component, Debug, Clone)]
+pub struct AnimationPlayer {
+    layers: Vec<AnimationLayer>,
+    /// Кадр спрайта текущего клипа: номер и UV. `None`, пока кадр не выбран.
+    sprite: Option<(usize, [f32; 4])>,
+    pose: Pose,
+    /// Позы слоёв выше базового, по одной на слой.
+    layer_poses: Vec<Pose>,
+    pub speed: f32,
+    pub paused: bool,
+}
+
+impl Default for AnimationPlayer {
+    fn default() -> Self {
+        Self {
+            layers: vec![AnimationLayer::default()],
+            sprite: None,
+            pose: Pose::default(),
+            layer_poses: Vec::new(),
+            speed: 1.0,
+            paused: false,
+        }
+    }
+}
+
+impl AnimationPlayer {
+    /// Проигрыватель, который сразу играет клип.
+    pub fn new(clip: Handle<AnimationClip>) -> Self {
+        let mut player = Self::default();
+        player.play(clip);
+        player
+    }
+
+    /// Базовый слой сразу переключается на клип.
+    pub fn play(&mut self, clip: Handle<AnimationClip>) -> &mut Self {
+        self.layers[0].play(clip);
+        self.sprite = None;
+        self
+    }
+
+    /// Поставить клип базового слоя на `time` секунд от начала.
+    pub fn seek(&mut self, time: f32) {
+        self.layers[0].seek(time);
+    }
+
+    /// Базовый слой плавно переходит на клип за `duration` секунд.
+    pub fn crossfade(&mut self, clip: Handle<AnimationClip>, duration: f32) -> &mut Self {
+        self.layers[0].crossfade(clip, duration);
+        self
+    }
+
+    pub fn current_clip(&self) -> Option<&Handle<AnimationClip>> {
+        self.layers[0].current_clip()
+    }
+
+    /// Время клипа базового слоя, секунды.
+    pub fn time(&self) -> f32 {
+        self.layers[0].time()
+    }
+
+    /// Слой `index`; 0 — базовый.
+    pub fn layer(&self, index: usize) -> Option<&AnimationLayer> {
+        self.layers.get(index)
+    }
+
+    /// Слой `index`; недостающие слои до него создаются пустыми.
+    pub fn layer_mut(&mut self, index: usize) -> &mut AnimationLayer {
+        if index >= self.layers.len() {
+            self.layers.resize_with(index + 1, AnimationLayer::default);
+        }
+        &mut self.layers[index]
+    }
+
+    /// Номер и UV кадра спрайта, когда у клипа есть кадры и проигрыватель уже выбрал один.
+    pub fn sprite_frame(&self) -> Option<(usize, [f32; 4])> {
+        self.sprite
+    }
+
+    /// Клип и время базового слоя — для дорожек свойств.
+    pub(crate) fn base(&self) -> Option<(&Handle<AnimationClip>, f32)> {
+        let current = self.layers[0].current.as_ref()?;
+        Some((&current.clip, current.time))
+    }
+
+    /// Шаг одного проигрывателя: время, поза, кадр спрайта. Не трогает другие сущности,
+    /// поэтому проигрыватели считаются параллельно.
+    fn advance(&mut self, step: f32, clips: &Assets<AnimationClip>, skeleton: Option<&Skeleton>) {
+        let dt = if self.paused { 0.0 } else { step * self.speed };
+        if let Some(skeleton) = skeleton {
+            self.pose.reset(skeleton.rest_pose());
+        }
+        let (base, upper) = self
+            .layers
+            .split_first_mut()
+            .expect("базовый слой есть всегда");
+        if let Some((clip, time)) = base.advance(dt, clips, skeleton, &mut self.pose)
+            && let Some(track) = &clip.sprite
+        {
+            self.sprite = track.frame_at(time);
+        }
+        self.layer_poses.resize_with(upper.len(), Pose::default);
+        for (layer, layer_pose) in upper.iter_mut().zip(&mut self.layer_poses) {
+            let Some(skeleton) = skeleton.filter(|_| layer.weight > 0.0) else {
+                // Невидимый слой: время идёт, позу не считаем
+                let mut unused = Pose::default();
+                layer.advance(dt, clips, None, &mut unused);
+                continue;
+            };
+            if layer.mask_weights.len() != skeleton.len() {
+                match &layer.mask {
+                    Some(mask) => mask.resolve(skeleton, &mut layer.mask_weights),
+                    None => layer.mask_weights = vec![1.0; skeleton.len()],
+                }
+            }
+            layer_pose.start_from(&self.pose);
+            layer.advance(dt, clips, Some(skeleton), layer_pose);
+            self.pose
+                .overlay(layer_pose, layer.weight, &layer.mask_weights);
         }
     }
 }
@@ -306,18 +507,20 @@ pub(crate) fn write_poses(
     });
 }
 
-/// События текущих клипов — сообщениями.
+/// События текущих клипов всех слоёв с весом — сообщениями.
 pub(crate) fn send_anim_events(
     clips: Res<Assets<AnimationClip>>,
     players: Query<(Entity, &AnimationPlayer)>,
     mut events: MessageWriter<AnimEvent>,
 ) {
     for (entity, player) in &players {
-        if let (Some(step), Some(current)) = (player.step, &player.current)
-            && let Some(clip) = clips.get_loaded(&current.clip)
-            && !clip.events.is_empty()
-        {
-            send_events(clip, step, entity, &mut events);
+        for layer in player.layers.iter().filter(|l| l.weight > 0.0) {
+            if let (Some(step), Some(current)) = (layer.step, &layer.current)
+                && let Some(clip) = clips.get_loaded(&current.clip)
+                && !clip.events.is_empty()
+            {
+                send_events(clip, step, entity, &mut events);
+            }
         }
     }
 }
@@ -380,13 +583,15 @@ fn bind(clip: &AnimationClip, skeleton: &Skeleton) -> Vec<Option<u16>> {
     bones
 }
 
-/// Дорожки костей клипа — в позу.
+/// Дорожки костей клипа — в позу. Кости с весом 0 в маске слоя пропускаются: их значение
+/// всё равно не попадёт в итог. Пустая маска — все кости.
 fn sample_bones(
     clip: &AnimationClip,
     playing: &mut Playing,
     skeleton: &Skeleton,
     weight: f32,
     pose: &mut Pose,
+    mask: &[f32],
 ) {
     // Пусто — ещё не сопоставлен; другая длина — клип перезагрузился с другими дорожками
     if playing.bones.len() != clip.bones.len() {
@@ -402,6 +607,9 @@ fn sample_bones(
         let Some(bone) = bone.map(usize::from).filter(|&b| b < pose.driven.len()) else {
             continue;
         };
+        if mask.get(bone).is_some_and(|&w| w <= 0.0) {
+            continue;
+        }
         if let Some(sample) = track.sample_with(playing.time, cursor) {
             pose.write(bone, sample, weight);
         }
@@ -418,7 +626,7 @@ mod tests {
     use engine_ecs::prelude::*;
     use engine_math::Vec3;
 
-    use super::{AnimEvent, AnimationPlayer, SkeletonBones};
+    use super::{AnimEvent, AnimationPlayer, BoneMask, SkeletonBones};
     use crate::{ScenePlugin, SceneRoot, SceneSpawned, Transform};
 
     fn app() -> App {
@@ -510,6 +718,77 @@ mod tests {
         assert!(x(other).abs() < 1e-6, "чужая кость не двигается");
     }
 
+    /// Клип ставит все названные кости на X = `x`.
+    fn pose_clip(bones: &[&str], x: f32) -> AnimationClip {
+        bones.iter().fold(AnimationClip::new("pose"), |clip, bone| {
+            clip.with_bone(BoneTrack {
+                bone: (*bone).to_owned(),
+                curve: BoneCurve::Translation(Keys::step(vec![0.0, 1.0], vec![Vec3::X * x; 2])),
+            })
+        })
+    }
+
+    #[test]
+    fn upper_layer_overrides_masked_bones() {
+        let mut app = app();
+        // hips → spine → arm, hips → leg
+        let bones = ["hips", "spine", "arm", "leg"];
+        let parents = [None, Some(0), Some(1), Some(0)];
+        let skeleton = Skeleton::new(
+            bones
+                .iter()
+                .zip(parents)
+                .map(|(n, p)| ((*n).to_owned(), p, BoneTransform::default())),
+        );
+        let run = add_clip(&mut app, pose_clip(&bones, 1.0));
+        let attack = add_clip(&mut app, pose_clip(&bones, 10.0));
+        let world = app.world_mut();
+        let skeleton = world.resource_mut::<Assets<Skeleton>>().add(skeleton);
+        let entities: Vec<Entity> = bones
+            .iter()
+            .map(|_| world.spawn(Transform::default()).id())
+            .collect();
+        let mut player = AnimationPlayer::new(run);
+        player
+            .layer_mut(1)
+            .play(attack)
+            .set_mask(Some(BoneMask::subtree("spine")));
+        let player = world
+            .spawn((
+                SkeletonBones {
+                    skeleton,
+                    entities: entities.clone(),
+                },
+                player,
+            ))
+            .id();
+        run_steps(&mut app, 1);
+        let x = |app: &App, bone: usize| {
+            app.world()
+                .get::<Transform>(entities[bone])
+                .unwrap()
+                .translation
+                .x
+        };
+        assert_eq!(
+            [x(&app, 0), x(&app, 1), x(&app, 2), x(&app, 3)],
+            [1.0, 10.0, 10.0, 1.0],
+            "верх тела — атака, таз и ноги — бег"
+        );
+
+        // Половинный вес слоя: верх тела посередине
+        let mut players = app.world_mut().query::<&mut AnimationPlayer>();
+        let world = app.world_mut();
+        players
+            .get_mut(world, player)
+            .unwrap()
+            .layer_mut(1)
+            .set_weight(0.5);
+        run_steps(&mut app, 1);
+        assert!((x(&app, 2) - 5.5).abs() < 1e-4, "{}", x(&app, 2));
+        assert!((x(&app, 3) - 1.0).abs() < 1e-4);
+    }
+
     #[test]
     fn crossfade_blends_poses() {
         let mut app = app();
@@ -589,6 +868,75 @@ mod tests {
         }
         // На зацикливании — конец этого прохода и начало следующего
         assert_eq!(seen, ["start", "left", "end", "start"], "{seen:?}");
+    }
+
+    /// Лиса: база Run, слой Survey с маской верха тела. Ноги как в чистом беге,
+    /// голова как в чистом Survey.
+    #[test]
+    fn fox_runs_with_legs_and_surveys_with_head() {
+        let pose = |layered: bool, base: usize| {
+            let mut app = app();
+            app.update();
+            let gltf = app
+                .world()
+                .resource::<AssetServer>()
+                .load::<Gltf>("models/khronos/Fox/Fox.glb");
+            app.world_mut().spawn(SceneRoot(gltf.clone()));
+            for _ in 0..2000 {
+                app.update();
+                let world = app.world_mut();
+                if world.query::<&SceneSpawned>().iter(world).next().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let animations = app
+                .world()
+                .resource::<Assets<Gltf>>()
+                .get_loaded(&gltf)
+                .unwrap()
+                .animations
+                .clone();
+            let world = app.world_mut();
+            let (root, bones) = world
+                .query::<(Entity, &SkeletonBones)>()
+                .single(world)
+                .map(|(e, b)| (e, b.clone()))
+                .unwrap();
+            let mut player = AnimationPlayer::new(animations[base].clone());
+            if layered {
+                player
+                    .layer_mut(1)
+                    .play(animations[0].clone())
+                    .set_mask(Some(BoneMask::subtree("b_Spine01_02")));
+            }
+            world.entity_mut(root).insert(player);
+            run_steps(&mut app, 2);
+            let skeleton = app
+                .world()
+                .resource::<Assets<Skeleton>>()
+                .get_loaded(&bones.skeleton)
+                .unwrap()
+                .clone();
+            let rotation = |name: &str| {
+                let entity = bones.entities[usize::from(skeleton.bone(name).unwrap())];
+                app.world().get::<Transform>(entity).unwrap().rotation
+            };
+            (rotation("b_LeftLeg01_015"), rotation("b_Head_05"))
+        };
+        let (run, survey) = (2, 0);
+        let (layered_leg, layered_head) = pose(true, run);
+        let (run_leg, run_head) = pose(false, run);
+        let (_, survey_head) = pose(false, survey);
+        assert!(layered_leg.dot(run_leg).abs() > 0.9999, "нога — как в беге");
+        assert!(
+            layered_head.dot(survey_head).abs() > 0.9999,
+            "голова — как в Survey"
+        );
+        assert!(
+            run_head.dot(survey_head).abs() < 0.9999,
+            "клипы и правда разные"
+        );
     }
 
     #[test]

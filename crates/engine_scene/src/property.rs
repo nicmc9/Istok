@@ -31,11 +31,11 @@ pub(crate) fn apply_properties(
     playing.clear();
     let clips = world.resource::<Assets<AnimationClip>>();
     playing.extend(players.iter(world).filter_map(|(entity, player)| {
-        let current = player.current.as_ref()?;
+        let (clip, time) = player.base()?;
         let has_properties = clips
-            .get_loaded(&current.clip)
+            .get_loaded(clip)
             .is_some_and(|clip| !clip.properties.is_empty());
-        has_properties.then(|| (entity, current.clip.clone(), current.time))
+        has_properties.then(|| (entity, clip.clone(), time))
     }));
     if playing.is_empty() {
         return;

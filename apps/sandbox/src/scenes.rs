@@ -8,7 +8,7 @@ use engine::assets::formats::{
 };
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
-use engine::scene::{AnimationPlayer, SkeletonBones};
+use engine::scene::{AnimationPlayer, BoneMask, SkeletonBones};
 
 use crate::camera::OrbitCamera;
 
@@ -640,6 +640,33 @@ pub fn next_clip(
             && clip.duration > 0.0
         {
             player.seek(phase.0 * clip.duration);
+        }
+    }
+}
+
+/// L — верх тела из первого клипа файла поверх базового (слой с маской, АН-06).
+/// Видно у лисы: N до бега, потом L — ноги бегут, голова и спина осматриваются (Survey).
+pub fn toggle_upper_layer(
+    input: Res<Input>,
+    gltfs: Res<Assets<Gltf>>,
+    mut players: Query<(&SceneRoot, &mut AnimationPlayer)>,
+) {
+    if !input.key_pressed(Key::L) {
+        return;
+    }
+    for (root, mut player) in &mut players {
+        let Some(clip) = gltfs.get_loaded(&root.0).and_then(|g| g.animations.first()) else {
+            continue;
+        };
+        let layer = player.layer_mut(1);
+        if layer.current_clip().is_some() {
+            layer.stop();
+            engine::log::info!("Слой верха тела выключен");
+        } else {
+            // Корни верха тела у лисы и у орка (Mixamo)
+            let upper = BoneMask::subtree("b_Spine01_02").and_subtree("mixamorig:Spine");
+            layer.play(clip.clone()).set_mask(Some(upper));
+            engine::log::info!("Слой верха тела включён");
         }
     }
 }

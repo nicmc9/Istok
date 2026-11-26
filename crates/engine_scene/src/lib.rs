@@ -19,7 +19,7 @@ mod property;
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::{ChildOf, IntoScheduleConfigs, Name};
 
-pub use animation::{AnimEvent, AnimationPlayer, SkeletonBones};
+pub use animation::{AnimEvent, AnimationLayer, AnimationPlayer, BoneMask, SkeletonBones};
 pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, PointLight,
     SpotLight, Transform, Visibility,

@@ -70,6 +70,7 @@ impl Plugin for SandboxPlugin {
                     scenes::fit_models,
                     scenes::autoplay,
                     scenes::next_clip,
+                    scenes::toggle_upper_layer,
                     camera::orbit_camera,
                     report_stats,
                     update_hud,

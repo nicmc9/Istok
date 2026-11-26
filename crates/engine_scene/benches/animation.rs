@@ -12,7 +12,7 @@ use engine_assets::{AssetPlugin, AssetServer, Assets, Handle};
 use engine_core::{App, CVarSource, CVars, FixedTime, Instant, Stage};
 use engine_ecs::prelude::*;
 use engine_math::Vec3;
-use engine_scene::{AnimationPlayer, ScenePlugin, SceneRoot, SceneSpawned, Transform};
+use engine_scene::{AnimationPlayer, BoneMask, ScenePlugin, SceneRoot, SceneSpawned, Transform};
 
 const ORC: &str = "models/orc/orc.glb";
 
@@ -140,6 +140,21 @@ fn steps(c: &mut Criterion) {
             },
         );
     }
+    // АН-06: верх тела вторым слоем с маской — тот же клип со сдвигом фазы
+    let mut app = orcs(1000);
+    let world = app.world_mut();
+    let mut players = world.query::<&mut AnimationPlayer>();
+    for mut player in players.iter_mut(world) {
+        let clip = player.current_clip().unwrap().clone();
+        player
+            .layer_mut(1)
+            .play(clip)
+            .seek(1.0)
+            .set_mask(Some(BoneMask::subtree("mixamorig:Spine")));
+    }
+    group.bench_function("animate + слой верха тела/1000", |b| {
+        b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+    });
     group.finish();
 }
 
