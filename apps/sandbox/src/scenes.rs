@@ -7,7 +7,7 @@ use engine::assets::formats::{AnimationClip, ColorSpace, Gltf, Image, Material, 
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
 use engine::scene::{
-    AnimationPlayer, Curve, Keys, PropertyClip, PropertyPlayer, PropertyTrack, SceneNodes,
+    AnimationPlayer, Curve, Keys, PropertyClip, PropertyPlayer, PropertyTrack, SkeletonBones,
     SpriteClip, SpritePlayer,
 };
 
@@ -592,7 +592,7 @@ pub fn fit_models(
 
 /// Развёрнутые сцены, у которых ещё нет проигрывателя.
 // [Rust] Псевдоним типа для длинного фильтра запроса — как `using` в C++
-type WithoutPlayer = (With<SceneNodes>, Without<AnimationPlayer>);
+type WithoutPlayer = (With<SkeletonBones>, Without<AnimationPlayer>);
 
 /// Как только сцена с анимациями развернулась — запускаем первый клип.
 pub fn autoplay(

@@ -5,6 +5,7 @@
 //! - Иерархия — компоненты `ChildOf`/`Children` из ECS. Отдельного графа сцены нет.
 //! - [`Camera`], [`DirectionalLight`], [`PointLight`], [`SpotLight`], ресурс [`AmbientLight`].
 //! - [`SceneRoot`] — разворачивает glTF в дерево сущностей, когда файл загрузится.
+//! - [`AnimationPlayer`] — клипы двигают кости скелета ([`SkeletonBones`]).
 //! - [`SpritePlayer`] — кадры атласа, [`PropertyPlayer`] — кривые в поля компонентов.
 //! - [`ParticleEmitter`] и [`Decal`] — частицы на CPU и проекция текстуры на геометрию.
 
@@ -20,7 +21,7 @@ use engine_assets::AssetAppExt;
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::{ChildOf, IntoScheduleConfigs, Name};
 
-pub use animation::{AnimationPlayer, SceneNodes};
+pub use animation::{AnimationPlayer, SkeletonBones};
 pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, PointLight,
     SpotLight, Transform, Visibility,

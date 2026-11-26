@@ -11,6 +11,7 @@ use engine_math::{Aabb, Quat, Vec3};
 
 use super::animation::{AnimationClip, Channel, Interpolation, Keyframes};
 use super::image::{ColorSpace, Image};
+use super::skeleton::{BoneTransform, Skeleton};
 use crate::{Asset, AssetError, AssetLoader, Bytes, Handle, LoadContext};
 
 /// Часть меша с одним материалом.
@@ -263,6 +264,11 @@ pub struct Gltf {
     pub default_scene: Option<usize>,
     /// Анимационные клипы (вложенные ресурсы `файл.glb#Animation0`).
     pub animations: Vec<Handle<AnimationClip>>,
+    /// Скелет файла (`файл.glb#Skeleton`): суставы всех skin и узлы, которые двигают клипы.
+    /// `None`, если в файле нет ни skin, ни анимаций.
+    pub skeleton: Option<Handle<Skeleton>>,
+    /// Узел каждой кости скелета: индекс кости → индекс в `nodes`.
+    pub bone_nodes: Vec<usize>,
 }
 
 impl Asset for Gltf {}
@@ -300,6 +306,8 @@ async fn load_gltf(bytes: &[u8], ctx: &mut LoadContext) -> Result<Gltf, AssetErr
         .collect();
     let meshes = read_meshes(&document, &buffers, ctx)?;
     let nodes = read_nodes(&document);
+    let animations = read_animations(&document, &buffers);
+    let (skeleton, bone_nodes) = read_skeleton(&document, &nodes, &animations);
 
     Ok(Gltf {
         meshes,
@@ -328,11 +336,13 @@ async fn load_gltf(bytes: &[u8], ctx: &mut LoadContext) -> Result<Gltf, AssetErr
             .map(|scene| scene.nodes().map(|n| n.index()).collect())
             .collect(),
         default_scene: document.default_scene().map(|s| s.index()),
-        animations: read_animations(&document, &buffers)
+        animations: animations
             .into_iter()
             .enumerate()
             .map(|(index, clip)| ctx.add_labeled(&format!("Animation{index}"), clip))
             .collect(),
+        skeleton: skeleton.map(|skeleton| ctx.add_labeled("Skeleton", skeleton)),
+        bone_nodes,
     })
 }
 
@@ -515,7 +525,7 @@ fn read_animations(document: &gltf::Document, buffers: &[Bytes]) -> Vec<Animatio
                         gltf::animation::Interpolation::CubicSpline => Interpolation::CubicSpline,
                     };
                     Some(Channel {
-                        node: channel.target().node().index(),
+                        bone: bone_name(&channel.target().node()),
                         times,
                         keyframes,
                         interpolation,
@@ -529,6 +539,80 @@ fn read_animations(document: &gltf::Document, buffers: &[Bytes]) -> Vec<Animatio
             }
         })
         .collect()
+}
+
+/// Имя кости — имя узла. У безымянного — `#индекс`: такой клип найдёт кость только
+/// в своём файле.
+fn bone_name(node: &gltf::Node) -> String {
+    match node.name() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => format!("#{}", node.index()),
+    }
+}
+
+/// Скелет файла: суставы всех skin и узлы, которые двигают клипы. Порядок — обход иерархии
+/// в глубину, поэтому родитель раньше потомка. Родитель кости — ближайший предок-кость.
+fn read_skeleton(
+    document: &gltf::Document,
+    nodes: &[Node],
+    clips: &[AnimationClip],
+) -> (Option<Skeleton>, Vec<usize>) {
+    let animated: HashSet<&str> = clips
+        .iter()
+        .flat_map(|clip| clip.channels.iter().map(|c| c.bone.as_str()))
+        .collect();
+    let names: Vec<String> = document.nodes().map(|node| bone_name(&node)).collect();
+    let mut is_bone: Vec<bool> = names
+        .iter()
+        .map(|n| animated.contains(n.as_str()))
+        .collect();
+    for skin in document.skins() {
+        for joint in skin.joints() {
+            is_bone[joint.index()] = true;
+        }
+    }
+    if !is_bone.contains(&true) {
+        return (None, Vec::new());
+    }
+
+    let mut has_parent = vec![false; nodes.len()];
+    for node in nodes {
+        for &child in &node.children {
+            has_parent[child] = true;
+        }
+    }
+    let mut bone_nodes = Vec::new();
+    let mut parents = Vec::new();
+    // Стек обхода: (узел, ближайший предок-кость)
+    let mut stack: Vec<(usize, Option<u16>)> = (0..nodes.len())
+        .rev()
+        .filter(|&n| !has_parent[n])
+        .map(|n| (n, None))
+        .collect();
+    while let Some((node, parent)) = stack.pop() {
+        let mut nearest = parent;
+        if is_bone[node] {
+            let Ok(index) = u16::try_from(bone_nodes.len()) else {
+                break; // больше 65 535 костей не бывает
+            };
+            bone_nodes.push(node);
+            parents.push(parent);
+            nearest = Some(index);
+        }
+        for &child in nodes[node].children.iter().rev() {
+            stack.push((child, nearest));
+        }
+    }
+    let skeleton = Skeleton::new(bone_nodes.iter().zip(parents).map(|(&node, parent)| {
+        let n = &nodes[node];
+        let rest = BoneTransform {
+            translation: n.translation,
+            rotation: n.rotation,
+            scale: n.scale,
+        };
+        (names[node].clone(), parent, rest)
+    }));
+    (Some(skeleton), bone_nodes)
 }
 
 fn read_nodes(document: &gltf::Document) -> Vec<Node> {

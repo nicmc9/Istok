@@ -69,9 +69,22 @@ pub(crate) fn spawn_gltf_scenes(
                 });
             }
         }
-        commands
-            .entity(root)
-            .insert((SceneSpawned, crate::animation::SceneNodes(entities)));
+        let mut root_entity = commands.entity(root);
+        root_entity.insert(SceneSpawned);
+        if let Some(skeleton) = &gltf.skeleton {
+            let bones: Vec<Entity> = gltf
+                .bone_nodes
+                .iter()
+                .filter_map(|&n| entities[n])
+                .collect();
+            // Кость вне развёрнутой сцены (в другой сцене файла) — скелет неполный
+            if bones.len() == gltf.bone_nodes.len() {
+                root_entity.insert(crate::animation::SkeletonBones {
+                    skeleton: skeleton.clone(),
+                    entities: bones,
+                });
+            }
+        }
         tracing::debug!("Сцена glTF развёрнута: {} узлов", gltf.nodes.len());
     }
 }

@@ -1,4 +1,4 @@
-//! Анимационный клип glTF: ключевые кадры позиции, поворота и масштаба узлов.
+//! Анимационный клип glTF: ключевые кадры позиции, поворота и масштаба костей.
 
 use engine_ecs::prelude::{TypePath, bevy_reflect};
 use engine_math::{Quat, Vec3};
@@ -33,11 +33,12 @@ pub enum Sample {
     Scale(Vec3),
 }
 
-/// Анимация одного свойства одного узла.
+/// Анимация одного свойства одной кости.
 #[derive(Debug, Clone)]
 pub struct Channel {
-    /// Индекс узла в `Gltf::nodes`.
-    pub node: usize,
+    /// Имя кости в [`Skeleton`](super::Skeleton). По имени клип находит кость в любом
+    /// скелете, а не только в своём файле.
+    pub bone: String,
     /// Время ключей, секунды, по возрастанию.
     pub times: Vec<f32>,
     pub keyframes: Keyframes,
@@ -158,7 +159,7 @@ mod tests {
 
     fn channel(interpolation: Interpolation, values: Vec<Vec3>) -> Channel {
         Channel {
-            node: 0,
+            bone: "bone".to_owned(),
             times: vec![0.0, 1.0, 3.0],
             keyframes: Keyframes::Translation(values),
             interpolation,
