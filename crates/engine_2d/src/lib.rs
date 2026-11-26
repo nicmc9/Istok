@@ -4,17 +4,19 @@
 //! (больший слой ближе к камере). Камера смотрит вдоль −Z; поставьте её впереди спрайтов,
 //! например `Transform::from_xyz(0.0, 0.0, 10.0)`.
 //!
-//! Покадровый UV берётся у [`engine_scene::SpritePlayer`], если он есть на той же сущности.
+//! Покадровый UV берётся у [`engine_scene::AnimationPlayer`] на той же сущности, если в его
+//! клипе есть кадры спрайта.
 
 use engine_assets::formats::Image;
+use engine_assets::formats::SpriteTrack;
 use engine_assets::{Asset, AssetAppExt, Handle};
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::*;
 use engine_math::Vec2;
-use engine_scene::{FitAxis, SpriteClip, SpritePlayer, Transform};
+use engine_scene::{AnimationPlayer, FitAxis, Transform};
 
 /// Прямоугольный спрайт в плоскости XY. `uv` — лево, верх, право, низ текстуры
-/// (`(0, 0)` — левый верхний угол, как у [`SpriteClip`]).
+/// (`(0, 0)` — левый верхний угол, как у [`SpriteTrack`]).
 #[derive(Component, Debug, Clone, Reflect)]
 #[reflect(Component)]
 #[require(Transform)]
@@ -63,7 +65,7 @@ impl Sprite {
 #[derive(Debug, Clone, TypePath)]
 pub struct Atlas {
     pub image: Handle<Image>,
-    /// Прямоугольники UV, как у [`SpriteClip::grid`].
+    /// Прямоугольники UV, как у [`SpriteTrack::grid`].
     pub frames: Vec<[f32; 4]>,
     names: Vec<(String, usize)>,
 }
@@ -71,10 +73,10 @@ pub struct Atlas {
 impl Atlas {
     /// Сетка: слева направо, сверху вниз.
     pub fn grid(image: Handle<Image>, columns: u32, rows: u32) -> Self {
-        let clip = SpriteClip::grid(columns, rows, 1.0);
+        let track = SpriteTrack::grid(columns, rows, 1.0);
         Self {
             image,
-            frames: clip.frames.iter().map(|frame| frame.uv).collect(),
+            frames: track.frames.iter().map(|frame| frame.uv).collect(),
             names: Vec::new(),
         }
     }
@@ -162,10 +164,10 @@ impl Plugin for Plugin2d {
     }
 }
 
-/// Проигрыватель кадров (R2-06) пишет UV в спрайт, когда кадр уже выбран.
-fn apply_sprite_frames(mut sprites: Query<(&SpritePlayer, &mut Sprite)>) {
+/// Кадр спрайта из клипа проигрывателя (АН-03) — в спрайт, когда кадр уже выбран.
+fn apply_sprite_frames(mut sprites: Query<(&AnimationPlayer, &mut Sprite)>) {
     for (player, mut sprite) in &mut sprites {
-        if let Some(uv) = player.sampled_uv() {
+        if let Some((_, uv)) = player.sprite_frame() {
             sprite.uv = uv;
         }
     }
@@ -174,14 +176,15 @@ fn apply_sprite_frames(mut sprites: Query<(&SpritePlayer, &mut Sprite)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_assets::formats::AnimationClip;
     use engine_assets::formats::{ColorSpace, Image};
     use engine_assets::{AssetPlugin, Assets, Handle};
     use engine_core::{App, Duration, FixedTime, Instant};
     use engine_math::Vec2;
-    use engine_scene::{ScenePlugin, SpriteClip, SpritePlayer, Transform};
+    use engine_scene::{ScenePlugin, Transform};
 
     #[test]
-    fn grid_matches_sprite_clip_and_names() {
+    fn grid_matches_sprite_track_and_names() {
         let mut app = App::new();
         app.add_plugin(engine_net::NetPlugin)
             .add_plugin(AssetPlugin)
@@ -196,8 +199,8 @@ mod tests {
             .resource::<Assets<Atlas>>()
             .get_loaded(&handle)
             .unwrap();
-        let clip = SpriteClip::grid(2, 2, 1.0);
-        assert_eq!(atlas.frames[0], clip.frames[0].uv);
+        let track = SpriteTrack::grid(2, 2, 1.0);
+        assert_eq!(atlas.frames[0], track.frames[0].uv);
         assert_eq!(atlas.frames[2], [0.0, 0.5, 0.5, 1.0]);
         assert_eq!(atlas.index("нижний-левый"), Some(2));
         assert!(atlas.index("нет").is_none());
@@ -243,13 +246,13 @@ mod tests {
         let image = white_pixel(&mut app);
         let clip = app
             .world_mut()
-            .resource_mut::<Assets<SpriteClip>>()
-            .add(SpriteClip::grid(2, 2, 0.25));
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(AnimationClip::new("frames").with_sprite(SpriteTrack::grid(2, 2, 0.25)));
         let entity = app
             .world_mut()
             .spawn((
                 Sprite::new(image, Vec2::ONE),
-                SpritePlayer::new(clip),
+                AnimationPlayer::new(clip),
                 Transform::default(),
             ))
             .id();

@@ -3,13 +3,12 @@
 use std::borrow::Cow;
 
 use engine::CVarString;
-use engine::assets::formats::{AnimationClip, ColorSpace, Gltf, Image, Material, Mesh};
+use engine::assets::formats::{
+    AnimationClip, ColorSpace, Curve, Gltf, Image, Keys, Material, Mesh, SpriteTrack,
+};
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
-use engine::scene::{
-    AnimationPlayer, Curve, Keys, PropertyClip, PropertyPlayer, PropertyTrack, SkeletonBones,
-    SpriteClip, SpritePlayer,
-};
+use engine::scene::{AnimationPlayer, SkeletonBones};
 
 use crate::camera::OrbitCamera;
 
@@ -39,10 +38,9 @@ pub fn setup(
     mut ambient: ResMut<AmbientLight>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Material>>,
-    mut clips: ResMut<Assets<PropertyClip>>,
+    mut clips: ResMut<Assets<AnimationClip>>,
     mut images: ResMut<Assets<Image>>,
     mut atlases: ResMut<Assets<Atlas>>,
-    mut sprite_clips: ResMut<Assets<SpriteClip>>,
 ) {
     let scene = SCENE.get();
     engine::log::info!("Сцена: {scene}");
@@ -52,7 +50,7 @@ pub fn setup(
         commands.insert_resource(bounce);
     }
     if scene.as_ref() == "sprites" {
-        spawn_sprites(&mut commands, &mut images, &mut atlases, &mut sprite_clips);
+        spawn_sprites(&mut commands, &mut images, &mut atlases, &mut clips);
         commands.insert_resource(demo);
         return;
     }
@@ -141,7 +139,7 @@ pub fn setup(
 /// Орбитальная камера и свет сцены. У орков одно солнце, у остальных — набор ламп.
 fn spawn_camera_and_light(
     commands: &mut Commands,
-    clips: &mut Assets<PropertyClip>,
+    clips: &mut Assets<AnimationClip>,
     scene: &str,
     target: Vec3,
     distance: f32,
@@ -337,7 +335,7 @@ fn spawn_sprites(
     commands: &mut Commands,
     images: &mut Assets<Image>,
     atlases: &mut Assets<Atlas>,
-    clips: &mut Assets<SpriteClip>,
+    clips: &mut Assets<AnimationClip>,
 ) {
     let image = images.add_named("sandbox://sprites", quadrants(64));
     let mut white_image = Image {
@@ -365,12 +363,12 @@ fn spawn_sprites(
             .expect("кадр сетки 2×2");
         commands.spawn((sprite, Transform::from_xyz(x, y, 0.0)));
     }
-    let clip = clips.add(SpriteClip::grid(2, 2, 0.35));
+    let clip = clips.add(AnimationClip::new("frames").with_sprite(SpriteTrack::grid(2, 2, 0.35)));
     commands.spawn((
         Sprite::new(image, Vec2::splat(2.2))
             .with_uv(atlas.frames[0])
             .with_layer(1),
-        SpritePlayer::new(clip),
+        AnimationPlayer::new(clip),
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
     atlases.add_named("sandbox://sprites.atlas", atlas);
@@ -487,7 +485,7 @@ fn spawn_texts(commands: &mut Commands, server: &AssetServer) {
 }
 
 /// Солнце, точечные источники и прожекторы витрины.
-fn spawn_lights(commands: &mut Commands, clips: &mut Assets<PropertyClip>) {
+fn spawn_lights(commands: &mut Commands, clips: &mut Assets<AnimationClip>) {
     commands.spawn((
         DirectionalLight::default(),
         Transform::from_xyz(4.0, 8.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -502,14 +500,11 @@ fn spawn_lights(commands: &mut Commands, clips: &mut Assets<PropertyClip>) {
         },
         Transform::from_xyz(-3.0, 2.5, 2.0),
     ));
-    // Холодный свет дышит: кривая пишет в поле компонента (R2-06)
-    let pulse = clips.add(PropertyClip::new(
-        "pulse",
-        vec![PropertyTrack::new(
-            "PointLight",
-            "intensity",
-            Curve::Float(Keys::linear(vec![0.0, 1.0, 2.0], vec![8.0, 40.0, 8.0])),
-        )],
+    // Холодный свет дышит: дорожка клипа пишет в поле компонента (АН-03)
+    let pulse = clips.add(AnimationClip::new("pulse").with_property(
+        "PointLight",
+        "intensity",
+        Curve::Float(Keys::linear(vec![0.0, 1.0, 2.0], vec![8.0, 40.0, 8.0])),
     ));
     commands.spawn((
         PointLight {
@@ -518,7 +513,7 @@ fn spawn_lights(commands: &mut Commands, clips: &mut Assets<PropertyClip>) {
             range: 12.0,
             ..PointLight::default()
         },
-        PropertyPlayer::new(pulse),
+        AnimationPlayer::new(pulse),
         Transform::from_xyz(3.0, 2.0, 3.0),
     ));
     // Прожекторы сверху на шлем и на лису

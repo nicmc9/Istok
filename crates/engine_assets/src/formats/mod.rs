@@ -7,7 +7,10 @@ mod ktx2;
 mod shader;
 mod skeleton;
 
-pub use self::animation::{AnimationClip, Channel, Interpolation, Keyframes, Sample};
+pub use self::animation::{
+    Animatable, AnimationClip, BoneCurve, BoneSample, BoneTrack, ClipEvent, Curve, Interpolation,
+    Keys, PropertyTrack, SpriteFrame, SpriteTrack, Value,
+};
 pub use self::gltf::{AlphaMode, Gltf, GltfLoader, Material, Mesh, Node, Primitive, Skin};
 pub use self::image::{ColorSpace, Image, ImageLoader};
 pub use self::shader::{Shader, ShaderLoader};

@@ -5,8 +5,8 @@
 //! - Иерархия — компоненты `ChildOf`/`Children` из ECS. Отдельного графа сцены нет.
 //! - [`Camera`], [`DirectionalLight`], [`PointLight`], [`SpotLight`], ресурс [`AmbientLight`].
 //! - [`SceneRoot`] — разворачивает glTF в дерево сущностей, когда файл загрузится.
-//! - [`AnimationPlayer`] — клипы двигают кости скелета ([`SkeletonBones`]).
-//! - [`SpritePlayer`] — кадры атласа, [`PropertyPlayer`] — кривые в поля компонентов.
+//! - [`AnimationPlayer`] — клип: кости скелета ([`SkeletonBones`]), поля компонентов,
+//!   кадры спрайта и события ([`AnimEvent`]).
 //! - [`ParticleEmitter`] и [`Decal`] — частицы на CPU и проекция текстуры на геометрию.
 
 mod animation;
@@ -15,13 +15,11 @@ mod fx;
 mod gltf_scene;
 mod propagate;
 mod property;
-mod sprite;
 
-use engine_assets::AssetAppExt;
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::{ChildOf, IntoScheduleConfigs, Name};
 
-pub use animation::{AnimationPlayer, SkeletonBones};
+pub use animation::{AnimEvent, AnimationPlayer, SkeletonBones};
 pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, PointLight,
     SpotLight, Transform, Visibility,
@@ -29,8 +27,6 @@ pub use components::{
 pub use fx::{Decal, Particle, ParticleCloud, ParticleEmitter};
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
 pub use propagate::{is_visible, propagate_transforms};
-pub use property::{Curve, Keys, PropertyClip, PropertyPlayer, PropertyTrack, Tween};
-pub use sprite::{SpriteClip, SpriteFrame, SpritePlayer};
 
 /// Подключает сцену. Требует `AssetPlugin` (для glTF).
 #[derive(Debug, Default)]
@@ -55,17 +51,10 @@ impl Plugin for ScenePlugin {
             .register_type::<fx::Decal>();
         app.init_resource::<AmbientLight>()
             .add_systems(Stage::PreUpdate, gltf_scene::spawn_gltf_scenes)
-            .init_asset::<SpriteClip>()
-            .init_asset::<PropertyClip>()
+            .add_message::<animation::AnimEvent>()
             .add_systems(
                 Stage::FixedUpdate,
-                (
-                    animation::animate,
-                    sprite::animate_sprites,
-                    property::animate_properties,
-                    fx::simulate,
-                )
-                    .chain(),
+                (animation::animate, property::apply_properties, fx::simulate).chain(),
             )
             .add_systems(
                 Stage::PostUpdate,

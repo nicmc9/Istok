@@ -1,7 +1,7 @@
 //! Анимация скелета до переделки (АН-01): N орков из `assets/models/orc/orc.glb`
-//! (69 костей, клип — 53 канала по 236 ключей, линейные), как в сцене `orcs` sandbox.
+//! (69 костей, клип — 53 дорожки по 236 ключей, линейные), как в сцене `orcs` sandbox.
 //!
-//! - выборка: все каналы клипа один раз, без ECS;
+//! - выборка: все дорожки клипа один раз, без ECS;
 //! - `animate`: шаг логики — выборка и запись в `Transform` костей всех орков;
 //! - `animate` + трансформы: шаг и `PostUpdate` — мировые матрицы всех узлов;
 //! - шаг целиком: кадр с одним шагом логики (всё вместе плюс служебные системы).
@@ -100,8 +100,8 @@ fn sampling(c: &mut Criterion) {
         |b| {
             b.iter(|| {
                 time = (time + 1.0 / 60.0) % handle.duration;
-                for channel in &handle.channels {
-                    std::hint::black_box(channel.sample(std::hint::black_box(time)));
+                for track in &handle.bones {
+                    std::hint::black_box(track.sample(std::hint::black_box(time)));
                 }
             });
         },

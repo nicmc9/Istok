@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use engine_core::tasks::BoxedFuture;
 use engine_math::{Aabb, Quat, Vec3};
 
-use super::animation::{AnimationClip, Channel, Interpolation, Keyframes};
+use super::animation::{AnimationClip, BoneCurve, BoneTrack, Interpolation, Keys};
 use super::image::{ColorSpace, Image};
 use super::skeleton::{BoneTransform, Skeleton};
 use crate::{Asset, AssetError, AssetLoader, Bytes, Handle, LoadContext};
@@ -498,45 +498,44 @@ fn read_animations(document: &gltf::Document, buffers: &[Bytes]) -> Vec<Animatio
     document
         .animations()
         .map(|animation| {
-            let mut duration = 0.0f32;
-            let channels = animation
-                .channels()
-                .filter_map(|channel| {
-                    let reader =
-                        channel.reader(|buffer| buffers.get(buffer.index()).map(|b| &b[..]));
-                    let times: Vec<f32> = reader.read_inputs()?.collect();
-                    let keyframes = match reader.read_outputs()? {
-                        ReadOutputs::Translations(v) => {
-                            Keyframes::Translation(v.map(Vec3::from_array).collect())
-                        }
-                        ReadOutputs::Scales(v) => {
-                            Keyframes::Scale(v.map(Vec3::from_array).collect())
-                        }
-                        ReadOutputs::Rotations(v) => {
-                            Keyframes::Rotation(v.into_f32().map(Quat::from_array).collect())
-                        }
-                        // Морфинг (веса морф-таргетов) — позже
-                        ReadOutputs::MorphTargetWeights(_) => return None,
-                    };
-                    duration = duration.max(times.last().copied().unwrap_or(0.0));
-                    let interpolation = match channel.sampler().interpolation() {
-                        gltf::animation::Interpolation::Step => Interpolation::Step,
-                        gltf::animation::Interpolation::Linear => Interpolation::Linear,
-                        gltf::animation::Interpolation::CubicSpline => Interpolation::CubicSpline,
-                    };
-                    Some(Channel {
-                        bone: bone_name(&channel.target().node()),
+            let mut clip = AnimationClip::new(animation.name().unwrap_or_default());
+            for channel in animation.channels() {
+                let reader = channel.reader(|buffer| buffers.get(buffer.index()).map(|b| &b[..]));
+                let (Some(inputs), Some(outputs)) = (reader.read_inputs(), reader.read_outputs())
+                else {
+                    continue;
+                };
+                let times: Vec<f32> = inputs.collect();
+                let interpolation = match channel.sampler().interpolation() {
+                    gltf::animation::Interpolation::Step => Interpolation::Step,
+                    gltf::animation::Interpolation::Linear => Interpolation::Linear,
+                    gltf::animation::Interpolation::CubicSpline => Interpolation::CubicSpline,
+                };
+                let curve = match outputs {
+                    ReadOutputs::Translations(v) => BoneCurve::Translation(Keys::new(
                         times,
-                        keyframes,
+                        v.map(Vec3::from_array).collect(),
                         interpolation,
-                    })
-                })
-                .collect();
-            AnimationClip {
-                name: animation.name().unwrap_or_default().to_owned(),
-                duration,
-                channels,
+                    )),
+                    ReadOutputs::Scales(v) => BoneCurve::Scale(Keys::new(
+                        times,
+                        v.map(Vec3::from_array).collect(),
+                        interpolation,
+                    )),
+                    ReadOutputs::Rotations(v) => BoneCurve::Rotation(Keys::new(
+                        times,
+                        v.into_f32().map(Quat::from_array).collect(),
+                        interpolation,
+                    )),
+                    // Веса морфов — АН-15
+                    ReadOutputs::MorphTargetWeights(_) => continue,
+                };
+                clip = clip.with_bone(BoneTrack {
+                    bone: bone_name(&channel.target().node()),
+                    curve,
+                });
             }
+            clip
         })
         .collect()
 }
@@ -559,7 +558,7 @@ fn read_skeleton(
 ) -> (Option<Skeleton>, Vec<usize>) {
     let animated: HashSet<&str> = clips
         .iter()
-        .flat_map(|clip| clip.channels.iter().map(|c| c.bone.as_str()))
+        .flat_map(|clip| clip.bones.iter().map(|track| track.bone.as_str()))
         .collect();
     let names: Vec<String> = document.nodes().map(|node| bone_name(&node)).collect();
     let mut is_bone: Vec<bool> = names
