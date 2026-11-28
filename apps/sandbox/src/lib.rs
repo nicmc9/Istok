@@ -75,6 +75,8 @@ impl Plugin for SandboxPlugin {
                     scenes::drive_locomotion,
                     scenes::toggle_graph,
                     scenes::drive_graph,
+                    scenes::add_fox_steps,
+                    scenes::footsteps,
                     camera::orbit_camera,
                     report_stats,
                     update_hud,

@@ -12,7 +12,7 @@ pub struct Ball;
 
 /// Звук удара мяча.
 #[derive(Resource)]
-pub struct BounceSound(Handle<AudioClip>);
+pub struct BounceSound(pub(crate) Handle<AudioClip>);
 
 /// Меши и материалы демо. Созданы кодом, но с именами (`sandbox://...`): так они попадают
 /// в сохранённые сцены и находятся при загрузке.

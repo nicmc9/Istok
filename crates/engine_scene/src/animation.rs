@@ -135,12 +135,13 @@ pub enum AdditiveReference {
     RestPose,
 }
 
-/// Шаг времени клипа — для событий.
+/// Шаг времени клипа — для событий: откуда и сколько секунд клипа пройдено
+/// (может быть больше длительности и отрицательным).
 #[derive(Debug, Clone, Copy)]
 struct Step {
     from: f32,
-    to: f32,
-    wrapped: bool,
+    delta: f32,
+    looping: bool,
 }
 
 /// Что играет слой: один клип или blend space.
@@ -241,7 +242,7 @@ impl Motion {
             Self::Clip(playing) => {
                 let clip = clips.get_loaded(&playing.clip)?;
                 let from = playing.time;
-                let (to, wrapped) = advance(from, dt, clip.duration, looping);
+                let to = advance(from, dt, clip.duration, looping);
                 playing.time = to;
                 if let Some(skeleton) = sampling.skeleton {
                     sample_bones(clip, playing, skeleton, weight, pose, sampling);
@@ -249,7 +250,11 @@ impl Motion {
                 Some(Advanced {
                     clip,
                     time: to,
-                    step: Step { from, to, wrapped },
+                    step: Step {
+                        from,
+                        delta: dt,
+                        looping,
+                    },
                 })
             }
             Self::Space(space) => space.advance(dt, looping, weight, clips, sampling, pose),
@@ -291,7 +296,7 @@ impl SpacePlaying {
             self.phase = (seconds / cycle).rem_euclid(1.0);
         }
         let from = self.phase;
-        let (phase, wrapped) = advance(from, dt / cycle, 1.0, looping);
+        let phase = advance(from, dt / cycle, 1.0, looping);
         self.phase = phase;
         self.dominant = self
             .weights
@@ -322,10 +327,12 @@ impl SpacePlaying {
         Some(Advanced {
             clip,
             time: lead.time,
+            // Доля цикла — общая у клипов смеси: события ведущего клипа берутся на том же
+            // отрезке фазы, поэтому смена ведущего не повторяет и не пропускает метки
             step: Step {
                 from: from * clip.duration,
-                to: lead.time,
-                wrapped,
+                delta: dt / cycle * clip.duration,
+                looping,
             },
         })
     }
@@ -692,7 +699,7 @@ impl AnimationLayer {
         }
         let current = self.current.as_mut()?;
         let advanced = advanced?;
-        if dt > 0.0
+        if dt != 0.0
             && let Some((clip, _)) = current.lead()
         {
             self.step = Some((clip.clone(), advanced.step));
@@ -925,44 +932,110 @@ pub(crate) fn send_anim_events(
     }
 }
 
-/// Новое время клипа и признак, что клип зациклился на этом шаге.
-pub(crate) fn advance(time: f32, dt: f32, duration: f32, looping: bool) -> (f32, bool) {
+/// Новое время клипа: по кругу или с остановкой на краях.
+pub(crate) fn advance(time: f32, dt: f32, duration: f32, looping: bool) -> f32 {
     let next = time + dt;
     if duration <= 0.0 {
-        (0.0, false)
+        0.0
     } else if looping {
-        (next.rem_euclid(duration), next >= duration)
+        next.rem_euclid(duration)
     } else {
-        (next.min(duration), false)
+        next.clamp(0.0, duration)
     }
 }
 
-/// События с временем в `[from, to)`; после зацикливания — `[from, конец]` и `[0, to)`.
-/// Клип без зацикливания на последнем шаге отдаёт и метку ровно в конце.
-/// Шаг длиннее клипа, смешивание и обратный ход — АН-11.
+/// Больше проходов клипа за шаг не разбираем: столько бывает только при ошибочной скорости.
+const MAX_PASSES: u32 = 64;
+
+/// События, которые прошёл шаг, по порядку. Зацикленный клип — по проходам: хвост
+/// `[from, конец]`, целые проходы, начало `[0, to)`; поэтому шаг длиннее клипа ничего не
+/// теряет, а метка на стыке звучит один раз. Клип без зацикливания отдаёт метку ровно в конце
+/// один раз — на шаге, который до него дошёл. Обратный ход — то же зеркально.
+fn for_each_event(clip: &AnimationClip, step: Step, mut emit: impl FnMut(&str)) {
+    let duration = clip.duration;
+    if step.delta == 0.0 || duration <= 0.0 || clip.events.is_empty() {
+        return;
+    }
+    if step.delta > 0.0 {
+        passes(
+            duration,
+            step.from,
+            step.delta,
+            step.looping,
+            |lo, hi, closed| {
+                for event in &clip.events {
+                    if event.time >= lo && (event.time < hi || (closed && event.time <= hi)) {
+                        emit(&event.name);
+                    }
+                }
+            },
+        );
+    } else {
+        // Время от конца клипа: метка `t` становится `duration − t`
+        let mut from = duration - step.from;
+        if step.looping && from >= duration {
+            // Стоим на нуле: метку на стыке отдал шаг, который сюда пришёл
+            from -= duration;
+        }
+        passes(
+            duration,
+            from,
+            -step.delta,
+            step.looping,
+            |lo, hi, closed| {
+                for event in clip.events.iter().rev() {
+                    let time = duration - event.time;
+                    if time >= lo && (time < hi || (closed && time <= hi)) {
+                        emit(&event.name);
+                    }
+                }
+            },
+        );
+    }
+}
+
+/// Отрезки вперёд по времени клипа: `visit(от, до, включая конец)`.
+fn passes(
+    duration: f32,
+    from: f32,
+    delta: f32,
+    looping: bool,
+    mut visit: impl FnMut(f32, f32, bool),
+) {
+    if !looping {
+        let to = (from + delta).min(duration);
+        visit(from, to, to >= duration && from < duration);
+        return;
+    }
+    let (mut lo, mut left) = (from, delta);
+    for _ in 0..MAX_PASSES {
+        let hi = lo + left;
+        if hi < duration {
+            visit(lo, hi, false);
+            return;
+        }
+        visit(lo, duration, true);
+        left = hi - duration;
+        lo = 0.0;
+        if left <= 0.0 {
+            return;
+        }
+    }
+}
+
+/// События одного слоя — сообщениями.
 fn send_events(
     clip: &AnimationClip,
     step: Step,
     entity: Entity,
     out: &mut MessageWriter<AnimEvent>,
 ) {
-    let Step { from, to, wrapped } = step;
-    let mut send = |range: &dyn Fn(f32) -> bool| {
-        for event in clip.events.iter().filter(|e| range(e.time)) {
-            out.write(AnimEvent {
-                entity,
-                name: event.name.clone(),
-            });
-        }
-    };
-    if wrapped {
-        // Сначала хвост этого прохода, потом начало следующего
-        send(&|time| time >= from);
-        send(&|time| time < to);
-    } else {
-        let reached_end = to >= clip.duration && from < clip.duration;
-        send(&|time| (time >= from && time < to) || (reached_end && time >= to));
-    }
+    for_each_event(clip, step, |name| {
+        out.write(AnimEvent {
+            entity,
+            name: name.to_owned(),
+        });
+    });
 }
 
 /// Кость скелета для каждой дорожки костей клипа. Считается один раз на клип.
@@ -1532,6 +1605,140 @@ mod tests {
         }
         // На зацикливании — конец этого прохода и начало следующего
         assert_eq!(seen, ["start", "left", "end", "start"], "{seen:?}");
+    }
+
+    /// События шага по именам.
+    fn events_of(clip: &AnimationClip, from: f32, delta: f32, looping: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        let step = super::Step {
+            from,
+            delta,
+            looping,
+        };
+        super::for_each_event(clip, step, |name| out.push(name.to_owned()));
+        out
+    }
+
+    fn feet() -> AnimationClip {
+        AnimationClip::new("feet")
+            .with_event(0.25, "left")
+            .with_event(0.75, "right")
+            .with_event(1.0, "end")
+    }
+
+    #[test]
+    fn step_longer_than_clip_loses_nothing() {
+        // 0.5 → 3.1: хвост, два целых прохода, начало
+        assert_eq!(
+            events_of(&feet(), 0.5, 2.6, true),
+            [
+                "right", "end", "left", "right", "end", "left", "right", "end"
+            ]
+        );
+        // Без зацикливания — до конца и один раз
+        assert_eq!(events_of(&feet(), 0.5, 2.6, false), ["right", "end"]);
+        assert!(
+            events_of(&feet(), 1.0, 0.5, false).is_empty(),
+            "уже в конце"
+        );
+    }
+
+    /// Много мелких шагов разной длины дают столько же событий, сколько один большой.
+    #[test]
+    fn small_steps_add_up_to_one_big_step() {
+        let clip = feet();
+        let (mut time, mut many) = (0.0_f32, Vec::new());
+        for i in 0..400_u16 {
+            let dt = 0.013 + f32::from(i % 7) * 0.031;
+            let step = super::Step {
+                from: time,
+                delta: dt,
+                looping: true,
+            };
+            super::for_each_event(&clip, step, |name| many.push(name.to_owned()));
+            time = super::advance(time, dt, clip.duration, true);
+        }
+        let total: f32 = (0..400_u16).map(|i| 0.013 + f32::from(i % 7) * 0.031).sum();
+        let one = events_of(&clip, 0.0, total, true);
+        assert_eq!(many, one);
+        // Проверка счёта: «left» — каждый проход, начатый до конца отрезка
+        let passes = one.iter().filter(|n| *n == "left").count();
+        let expected = (0_u16..1000)
+            .take_while(|&k| 0.25 + f32::from(k) < total)
+            .count();
+        assert_eq!(passes, expected, "{total}");
+    }
+
+    #[test]
+    fn reverse_play_mirrors_events() {
+        // 0.5 назад на 0.6: через 0.25 и стык, 0.75 не пройдена
+        assert_eq!(events_of(&feet(), 0.5, -0.6, true), ["left", "end"]);
+        // От нуля назад: проход назад начинается с конца клипа — его метка, как метка
+        // на нуле у прохода вперёд
+        assert_eq!(events_of(&feet(), 0.0, -0.2, true), ["end"]);
+        assert_eq!(events_of(&feet(), 0.9, -2.0, false), ["right", "left"]);
+    }
+
+    /// Blend space: у клипов метка шага в одной фазе, ведущий клип меняется посреди
+    /// цикла — шаг звучит ровно один раз за цикл.
+    #[test]
+    fn blend_space_events_once_per_cycle_while_leader_changes() {
+        let mut app = app();
+        let slow = add_clip(
+            &mut app,
+            AnimationClip::new("slow")
+                .with_event(1.0, "step")
+                .with_event(2.0, "end"),
+        );
+        let fast = add_clip(
+            &mut app,
+            AnimationClip::new("fast")
+                .with_event(0.5, "step")
+                .with_event(1.0, "end"),
+        );
+        let mut player = AnimationPlayer::default();
+        player
+            .layer_mut(0)
+            .play_space(BlendSpace::line([(0.0, slow), (1.0, fast)]));
+        let entity = app.world_mut().spawn(player).id();
+        let mut cursor = app
+            .world()
+            .resource::<bevy_ecs::message::Messages<AnimEvent>>()
+            .get_cursor();
+        let (mut steps, mut ends) = (0, 0);
+        // Ожидание считаем сами: цикл смеси — среднее длительностей по весам (2 с и 1 с)
+        let (mut phase, mut expected_steps, mut expected_ends) = (0.0_f32, 0, 0);
+        run_steps(&mut app, 0);
+        for i in 0..40_u16 {
+            // Точка ходит туда-обратно: ведущий клип меняется каждые несколько шагов
+            let x = if (i / 3) % 2 == 0 { 0.2 } else { 0.8 };
+            app.world_mut()
+                .get_mut::<AnimationPlayer>(entity)
+                .unwrap()
+                .layer_mut(0)
+                .set_space_position(Vec2::X * x);
+            run_steps(&mut app, 1);
+            let messages = app
+                .world()
+                .resource::<bevy_ecs::message::Messages<AnimEvent>>();
+            for event in cursor.read(messages) {
+                match event.name.as_str() {
+                    "step" => steps += 1,
+                    "end" => ends += 1,
+                    _ => {}
+                }
+            }
+            let cycle = (1.0 - x) * 2.0 + x * 1.0;
+            let next = phase + 0.5 / cycle;
+            expected_steps += usize::from(phase < 0.5 && next >= 0.5) + usize::from(next >= 1.5);
+            expected_ends += usize::from(next >= 1.0);
+            phase = next.rem_euclid(1.0);
+        }
+        assert!(
+            expected_steps > 10,
+            "тест прошёл много циклов: {expected_steps}"
+        );
+        assert_eq!((steps, ends), (expected_steps, expected_ends));
     }
 
     /// Развёрнутая лиса: приложение, корень, кости, клипы (Survey, Walk, Run), скелет.

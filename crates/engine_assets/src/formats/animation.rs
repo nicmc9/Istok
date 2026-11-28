@@ -517,6 +517,13 @@ impl AnimationClip {
 
     #[must_use]
     pub fn with_event(mut self, time: f32, name: impl Into<String>) -> Self {
+        self.add_event(time, name);
+        self
+    }
+
+    /// Метка во времени, по порядку времени. Так приложение размечает загруженный клип
+    /// (в glTF событий нет): шаги, удар, звук.
+    pub fn add_event(&mut self, time: f32, name: impl Into<String>) {
         self.duration = self.duration.max(time);
         let at = self.events.partition_point(|e| e.time <= time);
         self.events.insert(
@@ -526,7 +533,6 @@ impl AnimationClip {
                 name: name.into(),
             },
         );
-        self
     }
 }
 

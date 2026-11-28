@@ -9,8 +9,8 @@ use engine::assets::formats::{
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
 use engine::scene::{
-    AdditiveReference, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask, LayerBlend,
-    SkeletonBones,
+    AdditiveReference, AnimEvent, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask,
+    LayerBlend, SkeletonBones,
 };
 
 use crate::camera::OrbitCamera;
@@ -783,5 +783,64 @@ pub fn drive_graph(time: Res<Time>, input: Res<Input>, mut animators: Query<&mut
         if look {
             animator.trigger("look");
         }
+    }
+}
+
+/// Касания задних лап у клипов лисы, доля цикла (АН-11): Walk — по очереди, Run — галоп.
+/// Найдены по минимуму высоты костей `b_*Foot02` в клипе.
+const FOX_STEPS: [(&str, [f32; 2]); 2] = [("Walk", [0.425, 0.917]), ("Run", [0.058, 0.175])];
+
+/// Клипам лисы — метки «step». В glTF событий нет, поэтому их ставит приложение,
+/// один раз после загрузки.
+pub fn add_fox_steps(
+    server: Res<AssetServer>,
+    roots: Query<&SceneRoot, Added<AnimationPlayer>>,
+    gltfs: Res<Assets<Gltf>>,
+    mut clips: ResMut<Assets<AnimationClip>>,
+) {
+    for root in &roots {
+        let is_fox = server
+            .path(root.0.untyped_id())
+            .is_some_and(|path| path.ends_with("Fox.glb"));
+        let Some(gltf) = gltfs.get_loaded(&root.0).filter(|_| is_fox) else {
+            continue;
+        };
+        for handle in &gltf.animations {
+            let Some(clip) = clips.get_mut(handle) else {
+                continue;
+            };
+            let Some((_, phases)) = FOX_STEPS.iter().find(|(name, _)| *name == clip.name) else {
+                continue;
+            };
+            if clip.events.iter().any(|e| e.name == "step") {
+                continue;
+            }
+            let duration = clip.duration;
+            for phase in phases {
+                clip.add_event(phase * duration, "step");
+            }
+        }
+    }
+}
+
+/// Звук шага на каждое событие «step» (со звуком: `--cvar audio.enabled=true`).
+pub fn footsteps(
+    mut commands: Commands,
+    mut events: MessageReader<AnimEvent>,
+    places: Query<&GlobalTransform>,
+    sound: Option<Res<crate::physics::BounceSound>>,
+) {
+    for event in events.read().filter(|e| e.name == "step") {
+        engine::log::debug!("Шаг: {:?}", event.entity);
+        let (Some(sound), Ok(place)) = (sound.as_ref(), places.get(event.entity)) else {
+            continue;
+        };
+        commands.spawn((
+            AudioPlayer::once(sound.0.clone())
+                .spatial()
+                .with_volume(0.25)
+                .with_speed(0.6),
+            Transform::from_translation(place.0.w_axis.truncate()),
+        ));
     }
 }
