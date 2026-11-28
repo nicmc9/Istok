@@ -1,4 +1,4 @@
-//! АН-04: шаг анимации не выделяет память на персонажа.
+//! АН-04: шаг анимации не выделяет память на персонажа. АН-10: с графом анимаций тоже.
 //!
 //! Свой глобальный аллокатор считает выделения — поэтому тест в отдельном бинарнике.
 //! Совсем без выделений шаг не обходится: планировщик bevy выделяет около одного раза
@@ -13,7 +13,10 @@ use engine_assets::{AssetPlugin, AssetServer, Assets, Handle};
 use engine_core::{App, CVarSource, CVars, Stage};
 use engine_ecs::prelude::*;
 use engine_math::Vec3;
-use engine_scene::{AnimationPlayer, ScenePlugin, SceneRoot, SceneSpawned, Transform};
+use engine_scene::{
+    AnimGraph, AnimationPlayer, Animator, Condition, GraphDef, LayerDef, MachineDef, MotionDef,
+    ParamDef, ScenePlugin, SceneRoot, SceneSpawned, StateDef, Transform, TransitionDef,
+};
 
 struct Counting;
 
@@ -45,8 +48,9 @@ static GLOBAL: Counting = Counting;
 
 const ORC: &str = "models/orc/orc.glb";
 
-/// Ещё `count` орков, которые играют первый клип файла. Ждёт, пока все развернутся.
-fn spawn_orcs(app: &mut App, count: u16) {
+/// Ещё `count` орков, которые играют первый клип файла (или граф, если он есть). Ждёт,
+/// пока все развернутся.
+fn spawn_orcs(app: &mut App, count: u16, graph: Option<&Handle<AnimGraph>>) {
     let gltf: Handle<Gltf> = app.world().resource::<AssetServer>().load(ORC);
     for i in 0..count {
         app.world_mut().spawn((
@@ -74,15 +78,55 @@ fn spawn_orcs(app: &mut App, count: u16) {
         .iter(world)
         .collect();
     for root in idle {
-        world
-            .entity_mut(root)
-            .insert(AnimationPlayer::new(clip.clone()));
+        let mut entity = world.entity_mut(root);
+        entity.insert(AnimationPlayer::new(clip.clone()));
+        if let Some(graph) = graph {
+            entity.insert(Animator::new(graph.clone()));
+        }
     }
+}
+
+/// Граф: idle ↔ move (blend space) по скорости; скорость ставится каждый шаг.
+fn graph(app: &mut App) -> Handle<AnimGraph> {
+    let gltf: Handle<Gltf> = app.world().resource::<AssetServer>().load(ORC);
+    let clip = app
+        .world()
+        .resource::<Assets<Gltf>>()
+        .get_loaded(&gltf)
+        .unwrap()
+        .animations[0]
+        .clone();
+    let machine = MachineDef::default()
+        .with_state(
+            StateDef::new("idle", MotionDef::clip(clip.clone()))
+                .with_transition(TransitionDef::to("move").when(Condition::greater("speed", 0.25))),
+        )
+        .with_state(StateDef::new(
+            "move",
+            MotionDef::Line {
+                points: vec![(0.0, clip.clone().into()), (1.0, clip.into())],
+                x: "speed".to_owned(),
+            },
+        ));
+    let graph = AnimGraph::new(
+        GraphDef::default()
+            .with_parameter("speed", ParamDef::Float(0.5))
+            .with_layer(LayerDef::new(machine)),
+    )
+    .unwrap();
+    app.world_mut()
+        .resource_mut::<Assets<AnimGraph>>()
+        .add(graph)
 }
 
 /// Среднее число выделений за шаг логики с распространением трансформов.
 fn allocations_per_step(app: &mut App) -> usize {
+    // Как игра: параметр графа каждый шаг. Запрос создаётся один раз — сам он выделяет
+    let mut animators = app.world_mut().query::<&mut Animator>();
     let mut step = || {
+        for mut animator in animators.iter_mut(app.world_mut()) {
+            animator.set_float("speed", 0.6);
+        }
         app.world_mut().run_schedule(Stage::FixedUpdate);
         app.world_mut().run_schedule(Stage::PostUpdate);
     };
@@ -97,8 +141,8 @@ fn allocations_per_step(app: &mut App) -> usize {
     (ALLOCATIONS.load(Ordering::Relaxed) - before) / 100
 }
 
-#[test]
-fn step_allocations_do_not_grow_with_characters() {
+/// Выделений за шаг на 50 и на 500 орках.
+fn allocations_for_50_and_500(with_graph: bool) -> (usize, usize) {
     let mut app = App::new();
     app.world_mut()
         .resource_mut::<CVars>()
@@ -109,14 +153,27 @@ fn step_allocations_do_not_grow_with_characters() {
         .add_plugin(ScenePlugin);
     app.update();
 
-    spawn_orcs(&mut app, 50);
+    spawn_orcs(&mut app, 1, None);
+    let graph = with_graph.then(|| graph(&mut app));
+    spawn_orcs(&mut app, 49, graph.as_ref());
     let few = allocations_per_step(&mut app);
-    spawn_orcs(&mut app, 450);
+    spawn_orcs(&mut app, 450, graph.as_ref());
     let many = allocations_per_step(&mut app);
+    (few, many)
+}
+
+/// Оба замера в одном тесте: счётчик выделений общий на процесс, параллельные тесты
+/// мешали бы друг другу.
+#[test]
+fn step_allocations_do_not_grow_with_characters() {
     // Пул задач делит работу на пачки чуть по-разному — допуск в пару выделений.
     // Выделение на персонажа дало бы сотни лишних
-    assert!(
-        many <= few + 2,
-        "выделений за шаг: 50 орков — {few}, 500 — {many}"
-    );
+    for with_graph in [false, true] {
+        let (few, many) = allocations_for_50_and_500(with_graph);
+        assert!(
+            many <= few + 2,
+            "выделений за шаг (граф: {with_graph}): 50 орков — {few}, 500 — {many}"
+        );
+        println!("граф: {with_graph}, выделений за шаг: 50 орков — {few}, 500 — {many}");
+    }
 }

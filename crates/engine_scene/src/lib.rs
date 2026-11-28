@@ -7,9 +7,13 @@
 //! - [`SceneRoot`] — разворачивает glTF в дерево сущностей, когда файл загрузится.
 //! - [`AnimationPlayer`] — клип: кости скелета ([`SkeletonBones`]), поля компонентов,
 //!   кадры спрайта и события ([`AnimEvent`]).
+//! - [`Animator`] — граф анимаций ([`AnimGraph`], `*.animgraph.ron`): параметры, слои,
+//!   машины состояний; командует проигрывателем.
 //! - [`ParticleEmitter`] и [`Decal`] — частицы на CPU и проекция текстуры на геометрию.
 
+mod anim_graph;
 mod animation;
+mod animator;
 mod blend_space;
 mod components;
 mod fx;
@@ -19,13 +23,19 @@ mod pose;
 mod propagate;
 mod property;
 
+use engine_assets::AssetAppExt;
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::{ChildOf, IntoScheduleConfigs, Name};
 
+pub use anim_graph::{
+    AnimGraph, AnimGraphLoader, ClipRef, Condition, GraphDef, GraphError, LayerDef, MachineDef,
+    MotionDef, ParamDef, StateDef, TransitionBlend, TransitionDef,
+};
 pub use animation::{
     AdditiveReference, AnimEvent, AnimationLayer, AnimationPlayer, BoneMask, LayerBlend,
     SkeletonBones,
 };
+pub use animator::Animator;
 pub use blend_space::BlendSpace;
 pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, PointLight,
@@ -57,12 +67,20 @@ impl Plugin for ScenePlugin {
             .register_type::<fx::ParticleEmitter>()
             .register_type::<fx::Decal>();
         app.init_resource::<AmbientLight>()
-            .add_systems(Stage::PreUpdate, gltf_scene::spawn_gltf_scenes)
+            .register_loader(anim_graph::AnimGraphLoader)
+            .add_systems(
+                Stage::PreUpdate,
+                (
+                    gltf_scene::spawn_gltf_scenes,
+                    animator::rebind_reloaded_graphs,
+                ),
+            )
             .add_message::<animation::AnimEvent>()
             .add_systems(
                 Stage::FixedUpdate,
                 (
                     animation::link_bones,
+                    animator::drive_animators,
                     animation::sample_poses,
                     animation::write_poses,
                     animation::send_anim_events,

@@ -115,7 +115,7 @@ impl BoneMask {
 }
 
 /// Как слой ложится на нижние.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 pub enum LayerBlend {
     /// Заменяет нижние слои на костях маски (с весом слоя).
     #[default]
@@ -126,7 +126,7 @@ pub enum LayerBlend {
 }
 
 /// Относительно чего считается разница аддитивного клипа.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 pub enum AdditiveReference {
     /// Первый кадр самого клипа (как по умолчанию в Unity и Unreal).
     #[default]
@@ -164,6 +164,8 @@ struct SpacePlaying {
     weights: Vec<f32>,
     /// Клип с наибольшим весом: его события, свойства и кадр спрайта.
     dominant: usize,
+    /// Длительность цикла смеси на последнем шаге, секунды.
+    cycle: f32,
 }
 
 impl SpacePlaying {
@@ -177,6 +179,7 @@ impl SpacePlaying {
             clips,
             weights: Vec::new(),
             dominant: 0,
+            cycle: 0.0,
         }
     }
 }
@@ -283,6 +286,7 @@ impl SpacePlaying {
         if total <= 0.0 || cycle <= 0.0 {
             return None;
         }
+        self.cycle = cycle;
         if let Some(seconds) = self.seek.take() {
             self.phase = (seconds / cycle).rem_euclid(1.0);
         }
@@ -438,6 +442,39 @@ impl AnimationLayer {
         self.inertialize_to(Motion::Space(SpacePlaying::new(space)), duration)
     }
 
+    /// Перейти на клип, даже если он уже играет (вход в состояние графа начинает клип
+    /// заново). `duration` 0 — сразу.
+    pub(crate) fn enter_clip(
+        &mut self,
+        clip: Handle<AnimationClip>,
+        duration: f32,
+        crossfade: bool,
+    ) {
+        self.enter(Motion::Clip(Playing::new(clip)), duration, crossfade);
+    }
+
+    pub(crate) fn enter_space(&mut self, space: BlendSpace, duration: f32, crossfade: bool) {
+        self.enter(Motion::Space(SpacePlaying::new(space)), duration, crossfade);
+    }
+
+    fn enter(&mut self, motion: Motion, duration: f32, crossfade: bool) {
+        if duration <= 0.0 {
+            self.start(motion);
+        } else if crossfade {
+            self.fade_to(motion, duration);
+        } else {
+            self.inertialize_to(motion, duration);
+        }
+    }
+
+    /// Текущий blend space, если слой играет его.
+    pub(crate) fn current_space(&self) -> Option<&BlendSpace> {
+        match self.current.as_ref()? {
+            Motion::Space(space) => Some(&space.space),
+            Motion::Clip(_) => None,
+        }
+    }
+
     fn inertialize_to(&mut self, motion: Motion, duration: f32) -> &mut Self {
         let duration = duration.max(1e-3);
         if let Some(transition) = self.transition.as_mut() {
@@ -544,6 +581,20 @@ impl AnimationLayer {
             .as_ref()
             .and_then(Motion::lead)
             .map_or(0.0, |(_, time)| time)
+    }
+
+    /// Длительность текущего движения: клипа или цикла blend space. `None` — клип
+    /// ещё грузится или blend space ещё не делал шага.
+    pub(crate) fn motion_duration(&self, clips: &Assets<AnimationClip>) -> Option<f32> {
+        match self.current.as_ref()? {
+            Motion::Clip(playing) => clips.get_loaded(&playing.clip).map(|c| c.duration),
+            Motion::Space(space) => (space.cycle > 0.0).then_some(space.cycle),
+        }
+    }
+
+    /// Слой что-то играет.
+    pub(crate) fn is_playing(&self) -> bool {
+        self.current.is_some()
     }
 
     fn additive(&self) -> Option<AdditiveReference> {

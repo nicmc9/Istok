@@ -13,8 +13,9 @@ use engine_core::{App, CVarSource, CVars, FixedTime, Instant, Stage};
 use engine_ecs::prelude::*;
 use engine_math::{Vec2, Vec3};
 use engine_scene::{
-    AdditiveReference, AnimationPlayer, BlendSpace, BoneMask, LayerBlend, ScenePlugin, SceneRoot,
-    SceneSpawned, Transform,
+    AdditiveReference, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask, Condition,
+    GraphDef, LayerBlend, LayerDef, MachineDef, MotionDef, ParamDef, ScenePlugin, SceneRoot,
+    SceneSpawned, StateDef, Transform, TransitionDef,
 };
 
 const ORC: &str = "models/orc/orc.glb";
@@ -211,7 +212,61 @@ fn steps(c: &mut Criterion) {
             b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
         });
     }
+    // АН-10: тот же blend space из двух клипов, но через граф. Разница с «blend space из
+    // двух клипов» — цена аниматора
+    attach_graph(&mut app);
+    group.bench_function(
+        "граф: blend space из двух клипов/1000",
+        |b| {
+            b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+        },
+    );
     group.finish();
+}
+
+/// Граф на всех орках: idle ↔ move (blend space из двух клипов) по скорости, все в move.
+fn attach_graph(app: &mut App) {
+    let clip = clip_of(
+        app,
+        &app.world().resource::<AssetServer>().load::<Gltf>(ORC),
+    );
+    let machine = MachineDef::default()
+        .with_state(
+            StateDef::new("idle", MotionDef::clip(clip.clone()))
+                .with_transition(TransitionDef::to("move").when(Condition::greater("speed", 0.25))),
+        )
+        .with_state(
+            StateDef::new(
+                "move",
+                MotionDef::Line {
+                    points: vec![(0.0, clip.clone().into()), (1.0, clip.into())],
+                    x: "speed".to_owned(),
+                },
+            )
+            .with_transition(TransitionDef::to("idle").when(Condition::less("speed", 0.25))),
+        );
+    let graph = AnimGraph::new(
+        GraphDef::default()
+            .with_parameter("speed", ParamDef::Float(0.5))
+            .with_layer(LayerDef::new(machine)),
+    )
+    .unwrap();
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimGraph>>()
+        .add(graph);
+    let world = app.world_mut();
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<AnimationPlayer>>()
+        .iter(world)
+        .collect();
+    for root in roots {
+        world.entity_mut(root).insert(Animator::new(graph.clone()));
+    }
+    // Первые шаги: сопоставление графа и переход idle → move
+    for _ in 0..2 {
+        app.world_mut().run_schedule(Stage::FixedUpdate);
+    }
 }
 
 criterion_group!(benches, sampling, steps);

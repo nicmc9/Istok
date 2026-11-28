@@ -15,6 +15,10 @@ engine_ecs = { workspace = true }
 engine_math = { workspace = true }
 engine_assets = { workspace = true }
 tracing = { workspace = true }
+thiserror = { workspace = true }
+# Граф анимаций в RON (АН-10)
+ron = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 criterion = { workspace = true }

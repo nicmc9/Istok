@@ -73,6 +73,8 @@ impl Plugin for SandboxPlugin {
                     scenes::toggle_upper_layer,
                     scenes::toggle_locomotion,
                     scenes::drive_locomotion,
+                    scenes::toggle_graph,
+                    scenes::drive_graph,
                     camera::orbit_camera,
                     report_stats,
                     update_hud,

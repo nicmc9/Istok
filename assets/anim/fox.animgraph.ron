@@ -1,0 +1,33 @@
+// Граф анимаций лисы (АН-10). Параметры задаёт sandbox: speed — скорость 0…4,
+// look — триггер (клавиша G). Правка файла видна без перезапуска.
+(
+    clips: {
+        "survey": "../models/khronos/Fox/Fox.glb#Animation0",
+        "walk": "../models/khronos/Fox/Fox.glb#Animation1",
+        "run": "../models/khronos/Fox/Fox.glb#Animation2",
+    },
+    parameters: {
+        "speed": Float(0.0),
+        "look": Trigger,
+    },
+    layers: [
+        // Всё тело: стоит и осматривается, идёт или бежит по скорости
+        (machine: (
+            states: [
+                (name: "idle", motion: Clip("survey"),
+                 transitions: [(to: "move", when: [Greater("speed", 0.3)], duration: 0.3)]),
+                (name: "move", motion: Line(points: [(1.0, "walk"), (4.0, "run")], x: "speed"),
+                 transitions: [(to: "idle", when: [Less("speed", 0.2)], duration: 0.4)]),
+            ],
+        )),
+        // Верх тела: оглядеться один раз поверх любого движения и вернуться
+        (mask: ["b_Spine01_02"], machine: (
+            states: [
+                (name: "none"),
+                (name: "look", motion: Clip("survey"), looping: false,
+                 transitions: [(to: "none", exit_time: 1.0, duration: 0.5)]),
+            ],
+            any: [(to: "look", when: [Trigger("look")], duration: 0.3)],
+        )),
+    ],
+)

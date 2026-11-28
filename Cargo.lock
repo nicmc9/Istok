@@ -1328,6 +1328,9 @@ dependencies = [
  "engine_ecs",
  "engine_math",
  "engine_net",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
  "tracing",
 ]
 

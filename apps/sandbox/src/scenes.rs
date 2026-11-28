@@ -9,7 +9,8 @@ use engine::assets::formats::{
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
 use engine::scene::{
-    AdditiveReference, AnimationPlayer, BlendSpace, BoneMask, LayerBlend, SkeletonBones,
+    AdditiveReference, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask, LayerBlend,
+    SkeletonBones,
 };
 
 use crate::camera::OrbitCamera;
@@ -619,7 +620,10 @@ pub fn next_clip(
     input: Res<Input>,
     gltfs: Res<Assets<Gltf>>,
     clips: Res<Assets<AnimationClip>>,
-    mut players: Query<(&SceneRoot, &mut AnimationPlayer, Option<&AnimationPhase>)>,
+    mut players: Query<
+        (&SceneRoot, &mut AnimationPlayer, Option<&AnimationPhase>),
+        Without<Animator>,
+    >,
 ) {
     if !input.key_pressed(Key::N) {
         return;
@@ -653,7 +657,7 @@ pub fn next_clip(
 pub fn toggle_upper_layer(
     input: Res<Input>,
     gltfs: Res<Assets<Gltf>>,
-    mut players: Query<(&SceneRoot, &mut AnimationPlayer)>,
+    mut players: Query<(&SceneRoot, &mut AnimationPlayer), Without<Animator>>,
 ) {
     if !input.key_pressed(Key::L) {
         return;
@@ -695,7 +699,10 @@ pub fn toggle_locomotion(
     mut commands: Commands,
     input: Res<Input>,
     gltfs: Res<Assets<Gltf>>,
-    mut players: Query<(Entity, &SceneRoot, &mut AnimationPlayer, Has<Locomotion>)>,
+    mut players: Query<
+        (Entity, &SceneRoot, &mut AnimationPlayer, Has<Locomotion>),
+        Without<Animator>,
+    >,
 ) {
     if !input.key_pressed(Key::B) {
         return;
@@ -725,5 +732,56 @@ pub fn drive_locomotion(time: Res<Time>, mut players: Query<(&mut AnimationPlaye
     for (mut player, locomotion) in &mut players {
         let speed = (1.0 - cycle) * 0.5 * locomotion.top_speed;
         player.layer_mut(0).set_space_position(Vec2::X * speed);
+    }
+}
+
+/// Граф лисы (АН-10): `assets/anim/fox.animgraph.ron`. Правка файла видна без перезапуска.
+const FOX_GRAPH: &str = "anim/fox.animgraph.ron";
+
+/// G — у лисы клипы ведёт граф анимаций: стоит → идёт → бежит по скорости, L поднимает
+/// триггер «look» (оглядеться верхом тела). Второе G возвращает ручное управление.
+pub fn toggle_graph(
+    mut commands: Commands,
+    input: Res<Input>,
+    server: Res<AssetServer>,
+    gltfs: Res<Assets<Gltf>>,
+    mut players: Query<(Entity, &SceneRoot, &mut AnimationPlayer, Has<Animator>)>,
+) {
+    if !input.key_pressed(Key::G) {
+        return;
+    }
+    for (entity, root, mut player, driven) in &mut players {
+        let is_fox = server
+            .path(root.0.untyped_id())
+            .is_some_and(|path| path.ends_with("Fox.glb"));
+        if !is_fox {
+            continue;
+        }
+        if driven {
+            commands.entity(entity).remove::<Animator>();
+            if let Some(first) = gltfs.get_loaded(&root.0).and_then(|g| g.animations.first()) {
+                player.inertialize(first.clone(), 0.4);
+            }
+            player.layer_mut(1).stop();
+            engine::log::info!("Граф анимаций выключен");
+        } else {
+            commands
+                .entity(entity)
+                .remove::<Locomotion>()
+                .insert(Animator::new(server.load::<AnimGraph>(FOX_GRAPH)));
+            engine::log::info!("Граф анимаций: {FOX_GRAPH}");
+        }
+    }
+}
+
+/// Параметры графа: скорость ходит от 0 до 4 и обратно за 12 с, L — триггер «look».
+pub fn drive_graph(time: Res<Time>, input: Res<Input>, mut animators: Query<&mut Animator>) {
+    let cycle = (time.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0).cos();
+    let look = input.key_pressed(Key::L);
+    for mut animator in &mut animators {
+        animator.set_float("speed", (1.0 - cycle) * 2.0);
+        if look {
+            animator.trigger("look");
+        }
     }
 }

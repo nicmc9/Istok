@@ -46,6 +46,10 @@ impl AssetPath {
     /// `models/tex/b.png`. Учитывает `..`.
     #[must_use]
     pub fn resolve(&self, relative: &str) -> Self {
+        // Путь со схемой (`https://`, `engine://`, имя из `add_named`) — уже полный
+        if relative.contains("://") {
+            return Self::new(relative);
+        }
         let file = self.file();
         let base = file.rsplit_once('/').map_or("", |(dir, _)| dir);
         let mut parts: Vec<&str> = if base.is_empty() {
@@ -94,5 +98,10 @@ mod tests {
         let url = AssetPath::new("https://host/dir/x.glb");
         assert!(url.is_remote());
         assert_eq!(url.resolve("../../y.bin").as_str(), "https://host/y.bin");
+        assert_eq!(
+            path.resolve("engine://shaders/pbr.wgsl").as_str(),
+            "engine://shaders/pbr.wgsl",
+            "путь со схемой не склеивается с папкой"
+        );
     }
 }
