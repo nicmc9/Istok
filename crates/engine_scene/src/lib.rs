@@ -14,6 +14,8 @@ mod blend_space;
 mod components;
 mod fx;
 mod gltf_scene;
+mod inertia;
+mod pose;
 mod propagate;
 mod property;
 

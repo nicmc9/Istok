@@ -614,7 +614,7 @@ pub fn autoplay(
     }
 }
 
-/// N — плавный переход на следующий клип у всех моделей.
+/// N — переход на следующий клип у всех моделей инерциализацией (АН-09).
 pub fn next_clip(
     input: Res<Input>,
     gltfs: Res<Assets<Gltf>>,
@@ -636,7 +636,7 @@ pub fn next_clip(
         if let Some(clip) = clips.get_loaded(&next) {
             engine::log::info!("Анимация: {}", clip.name);
         }
-        player.crossfade(next.clone(), 0.4);
+        player.inertialize(next.clone(), 0.4);
         if let Some(phase) = phase
             && let Some(clip) = clips.get_loaded(&next)
             && clip.duration > 0.0

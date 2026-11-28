@@ -182,6 +182,35 @@ fn steps(c: &mut Criterion) {
     group.bench_function("blend space из двух клипов/1000", |b| {
         b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
     });
+    // АН-09: все 1000 посреди долгого перехода — кроссфейд считает оба движения,
+    // инерциализация — одно плюс затухающую разницу
+    for (name, inertial) in [
+        ("посреди кроссфейда/1000", false),
+        ("посреди инерциализации/1000", true),
+    ] {
+        let world = app.world_mut();
+        for mut player in players.iter_mut(world) {
+            let clip = player
+                .layer(0)
+                .and_then(|l| l.current_clip())
+                .unwrap()
+                .clone();
+            let layer = player.layer_mut(0);
+            // Старое движение на 1 с впереди нового — разница поз настоящая
+            layer.play(clip.clone()).seek(1.0);
+            let target = BlendSpace::line([(0.0, clip)]);
+            if inertial {
+                layer.inertialize_space(target, 1.0e6);
+            } else {
+                layer.crossfade_space(target, 1.0e6);
+            }
+        }
+        // Первый шаг считает сам переход
+        app.world_mut().run_schedule(Stage::FixedUpdate);
+        group.bench_function(name, |b| {
+            b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+        });
+    }
     group.finish();
 }
 

@@ -14,13 +14,15 @@
 //! При переходе `crossfade` кости смешиваются, а свойства, кадр и события берутся только
 //! у нового клипа.
 
-use engine_assets::formats::{AnimationClip, BoneCurve, BoneSample, BoneTransform, Skeleton};
+use engine_assets::formats::{AnimationClip, BoneCurve, BoneSample, Skeleton};
 use engine_assets::{Assets, Handle};
 use engine_core::FixedTime;
 use engine_ecs::prelude::*;
-use engine_math::{Quat, Vec2, Vec3};
+use engine_math::{Vec2, Vec3};
 
 use crate::BlendSpace;
+use crate::inertia::Inertia;
+use crate::pose::Pose;
 
 use crate::Transform;
 
@@ -67,104 +69,6 @@ impl Playing {
     fn unbind(&mut self) {
         self.bones.clear();
         self.references.clear();
-    }
-}
-
-/// Поза скелета: локальные трансформы костей отдельными массивами по индексу кости.
-/// Буферы живут в проигрывателе и переиспользуются: в установившемся шаге аллокаций нет.
-#[derive(Debug, Clone, Default)]
-struct Pose {
-    translations: Vec<Vec3>,
-    rotations: Vec<Quat>,
-    scales: Vec<Vec3>,
-    /// Кость двигает хотя бы один клип. Остальные кости в `Transform` не пишутся.
-    driven: Vec<bool>,
-}
-
-impl Pose {
-    /// Поза из файла, ни одна кость не тронута.
-    fn reset(&mut self, rest: &[BoneTransform]) {
-        self.translations.clear();
-        self.rotations.clear();
-        self.scales.clear();
-        self.translations.extend(rest.iter().map(|b| b.translation));
-        self.rotations.extend(rest.iter().map(|b| b.rotation));
-        self.scales.extend(rest.iter().map(|b| b.scale));
-        self.driven.clear();
-        self.driven.resize(rest.len(), false);
-    }
-
-    /// Нулевая разница для аддитивного слоя: сдвиг 0, поворот и масштаб единичные.
-    fn reset_identity(&mut self, bones: usize) {
-        self.translations.clear();
-        self.rotations.clear();
-        self.scales.clear();
-        self.translations.resize(bones, Vec3::ZERO);
-        self.rotations.resize(bones, Quat::IDENTITY);
-        self.scales.resize(bones, Vec3::ONE);
-        self.driven.clear();
-        self.driven.resize(bones, false);
-    }
-
-    /// Прибавляет разницу аддитивного слоя к костям, которые он двигает: поворот — справа,
-    /// в пространстве кости; сдвиг — сложением; масштаб — умножением. Вес тянет разницу
-    /// от нулевой к полной.
-    fn accumulate(&mut self, layer: &Pose, weight: f32, mask: &[f32]) {
-        for (bone, _) in layer.driven.iter().enumerate().filter(|(_, d)| **d) {
-            let w = weight * mask.get(bone).copied().unwrap_or(1.0);
-            if w <= 0.0 {
-                continue;
-            }
-            self.translations[bone] += layer.translations[bone] * w;
-            let rotation = Quat::IDENTITY.lerp(layer.rotations[bone], w);
-            self.rotations[bone] = (self.rotations[bone] * rotation).normalize();
-            self.scales[bone] *= Vec3::ONE.lerp(layer.scales[bone], w);
-            self.driven[bone] = true;
-        }
-    }
-
-    /// Копия значений другой позы, ни одна кость не тронута: слой считается поверх
-    /// результата нижних слоёв.
-    fn start_from(&mut self, below: &Pose) {
-        self.translations.clone_from(&below.translations);
-        self.rotations.clone_from(&below.rotations);
-        self.scales.clone_from(&below.scales);
-        self.driven.clear();
-        self.driven.resize(below.driven.len(), false);
-    }
-
-    /// Значение дорожки в кость. `weight < 1` — смешивание с тем, что уже в позе
-    /// (поза из файла, нижний слой или предыдущий клип при переходе).
-    fn write(&mut self, bone: usize, sample: BoneSample, weight: f32) {
-        match sample {
-            BoneSample::Translation(v) => {
-                let t = &mut self.translations[bone];
-                *t = t.lerp(v, weight);
-            }
-            BoneSample::Rotation(q) => {
-                let r = &mut self.rotations[bone];
-                *r = r.lerp(q, weight);
-            }
-            BoneSample::Scale(v) => {
-                let s = &mut self.scales[bone];
-                *s = s.lerp(v, weight);
-            }
-        }
-        self.driven[bone] = true;
-    }
-
-    /// Подмешивает кости, которые двигает слой, с весом слоя × вес кости в маске.
-    fn overlay(&mut self, layer: &Pose, weight: f32, mask: &[f32]) {
-        for (bone, _) in layer.driven.iter().enumerate().filter(|(_, d)| **d) {
-            let w = weight * mask.get(bone).copied().unwrap_or(1.0);
-            if w <= 0.0 {
-                continue;
-            }
-            self.translations[bone] = self.translations[bone].lerp(layer.translations[bone], w);
-            self.rotations[bone] = self.rotations[bone].lerp(layer.rotations[bone], w);
-            self.scales[bone] = self.scales[bone].lerp(layer.scales[bone], w);
-            self.driven[bone] = true;
-        }
     }
 }
 
@@ -423,6 +327,34 @@ impl SpacePlaying {
     }
 }
 
+/// Что играл слой до перехода инерциализацией.
+#[derive(Debug, Clone)]
+struct Transition {
+    current: Option<Motion>,
+    fading: Option<Motion>,
+    /// Вес `current` в незаконченном кроссфейде.
+    fade_weight: f32,
+    duration: f32,
+}
+
+/// Движения слоя в позу: доигрывающее с весом 1, текущее — с весом перехода.
+#[allow(clippy::too_many_arguments)] // разобранный слой: движения, вес, время и куда писать
+fn sample_motions<'a>(
+    current: Option<&mut Motion>,
+    fading: Option<&mut Motion>,
+    fade_weight: f32,
+    dt: f32,
+    looping: bool,
+    clips: &'a Assets<AnimationClip>,
+    sampling: Sampling,
+    pose: &mut Pose,
+) -> Option<Advanced<'a>> {
+    if let Some(fading) = fading {
+        fading.advance(dt, looping, 1.0, clips, sampling, pose);
+    }
+    current?.advance(dt, looping, fade_weight, clips, sampling, pose)
+}
+
 /// Слой анимации: свой клип или blend space, свой переход, вес и маска костей.
 ///
 /// Слой 0 — база, он двигает весь скелет. Слои выше считаются поверх результата нижних
@@ -440,6 +372,10 @@ pub struct AnimationLayer {
     blend: LayerBlend,
     /// Ведущий клип и его последний шаг — для событий; `None` — время не шло.
     step: Option<(Handle<AnimationClip>, Step)>,
+    /// Переход инерциализацией, который ждёт шага: позы считаются, когда известен скелет.
+    transition: Option<Box<Transition>>,
+    /// Затухающая разница после инерциализации.
+    inertia: Option<Inertia>,
     /// Вес слоя: 0 — не влияет, 1 — заменяет нижние слои на костях маски.
     pub weight: f32,
     pub looping: bool,
@@ -456,6 +392,8 @@ impl Default for AnimationLayer {
             mask_weights: Vec::new(),
             blend: LayerBlend::Override,
             step: None,
+            transition: None,
+            inertia: None,
             weight: 1.0,
             looping: true,
         }
@@ -486,6 +424,42 @@ impl AnimationLayer {
         self.fade_to(Motion::Space(SpacePlaying::new(space)), duration)
     }
 
+    /// Перейти на клип инерциализацией за `duration` секунд: дальше считается только
+    /// новый клип, а разница со старой позой затухает (дешевле кроссфейда, АН-09).
+    pub fn inertialize(&mut self, clip: Handle<AnimationClip>, duration: f32) -> &mut Self {
+        if self.current.as_ref().is_some_and(|m| m.handles(&clip)) {
+            return self;
+        }
+        self.inertialize_to(Motion::Clip(Playing::new(clip)), duration)
+    }
+
+    /// Перейти на blend space инерциализацией за `duration` секунд.
+    pub fn inertialize_space(&mut self, space: BlendSpace, duration: f32) -> &mut Self {
+        self.inertialize_to(Motion::Space(SpacePlaying::new(space)), duration)
+    }
+
+    fn inertialize_to(&mut self, motion: Motion, duration: f32) -> &mut Self {
+        let duration = duration.max(1e-3);
+        if let Some(transition) = self.transition.as_mut() {
+            // Два перехода до шага: старая поза — та, что была до первого
+            transition.duration = duration;
+            self.current = Some(motion);
+            return self;
+        }
+        let fade_weight = if self.fading.is_some() {
+            (self.fade_elapsed / self.fade_duration).min(1.0)
+        } else {
+            1.0
+        };
+        self.transition = Some(Box::new(Transition {
+            current: self.current.replace(motion),
+            fading: self.fading.take(),
+            fade_weight,
+            duration,
+        }));
+        self
+    }
+
     /// Точка в blend space (у одномерного — `x`). Без blend space ничего не делает.
     pub fn set_space_position(&mut self, position: Vec2) -> &mut Self {
         if let Some(Motion::Space(space)) = self.current.as_mut() {
@@ -497,10 +471,14 @@ impl AnimationLayer {
     fn start(&mut self, motion: Motion) -> &mut Self {
         self.current = Some(motion);
         self.fading = None;
+        self.transition = None;
+        self.inertia = None;
         self
     }
 
     fn fade_to(&mut self, motion: Motion, duration: f32) -> &mut Self {
+        // Разница от инерциализации продолжает затухать поверх кроссфейда
+        self.transition = None;
         self.fading = self.current.take();
         self.current = Some(motion);
         self.fade_duration = duration.max(1e-3);
@@ -521,6 +499,8 @@ impl AnimationLayer {
     pub fn stop(&mut self) -> &mut Self {
         self.current = None;
         self.fading = None;
+        self.transition = None;
+        self.inertia = None;
         self
     }
 
@@ -588,6 +568,54 @@ impl AnimationLayer {
             additive: self.additive(),
         };
         self.step = None;
+        if let Some(transition) = self.transition.take()
+            && skeleton.is_some()
+        {
+            // Старая поза сейчас и шагом раньше, новая — сейчас. Копии позы — только
+            // в кадре перехода
+            let (mut from, mut previous, mut to) = (pose.clone(), pose.clone(), pose.clone());
+            let Transition {
+                mut current,
+                mut fading,
+                fade_weight: weight,
+                duration,
+            } = *transition;
+            sample_motions(
+                current.as_mut(),
+                fading.as_mut(),
+                weight,
+                0.0,
+                looping,
+                clips,
+                sampling,
+                &mut from,
+            );
+            sample_motions(
+                current.as_mut(),
+                fading.as_mut(),
+                weight,
+                -dt,
+                looping,
+                clips,
+                sampling,
+                &mut previous,
+            );
+            if let Some(inertia) = &self.inertia {
+                inertia.apply(&mut from, 0.0);
+                inertia.apply(&mut previous, -dt);
+            }
+            sample_motions(
+                self.current.as_mut(),
+                None,
+                1.0,
+                0.0,
+                looping,
+                clips,
+                sampling,
+                &mut to,
+            );
+            self.inertia = Some(Inertia::new(&from, &previous, &to, dt, duration));
+        }
         // Переход: вес нового движения растёт от 0 до 1
         let mut weight = 1.0;
         if self.fading.is_some() {
@@ -600,8 +628,19 @@ impl AnimationLayer {
         if let Some(fading) = self.fading.as_mut() {
             fading.advance(dt, looping, 1.0, clips, sampling, pose);
         }
+        let advanced = self
+            .current
+            .as_mut()
+            .and_then(|current| current.advance(dt, looping, weight, clips, sampling, pose));
+        if let Some(inertia) = self.inertia.as_mut() {
+            if inertia.advance(dt) {
+                inertia.apply(pose, 0.0);
+            } else {
+                self.inertia = None;
+            }
+        }
         let current = self.current.as_mut()?;
-        let advanced = current.advance(dt, looping, weight, clips, sampling, pose)?;
+        let advanced = advanced?;
         if dt > 0.0
             && let Some((clip, _)) = current.lead()
         {
@@ -670,6 +709,12 @@ impl AnimationPlayer {
     /// Базовый слой плавно переходит на клип за `duration` секунд.
     pub fn crossfade(&mut self, clip: Handle<AnimationClip>, duration: f32) -> &mut Self {
         self.layers[0].crossfade(clip, duration);
+        self
+    }
+
+    /// Базовый слой переходит на клип инерциализацией за `duration` секунд (АН-09).
+    pub fn inertialize(&mut self, clip: Handle<AnimationClip>, duration: f32) -> &mut Self {
+        self.layers[0].inertialize(clip, duration);
         self
     }
 
@@ -990,7 +1035,7 @@ mod tests {
     };
     use crate::BlendSpace;
     use crate::{ScenePlugin, SceneRoot, SceneSpawned, Transform};
-    use engine_math::Vec2;
+    use engine_math::{Quat, Vec2};
 
     fn app() -> App {
         let mut app = App::new();
@@ -1267,6 +1312,94 @@ mod tests {
         let first = references_of(&clip, &[Some(0)], &skeleton, AdditiveReference::FirstFrame);
         assert_eq!(rest_ref, [BoneSample::Translation(Vec3::Y)]);
         assert_eq!(first, [BoneSample::Translation(Vec3::X)]);
+    }
+
+    #[test]
+    fn inertialization_decays_offset_to_new_clip() {
+        let mut app = app();
+        let hold = |x: f32| {
+            AnimationClip::new("hold").with_bone(BoneTrack {
+                bone: "arm".to_owned(),
+                curve: BoneCurve::Translation(Keys::step(vec![0.0, 1.0], vec![Vec3::X * x; 2])),
+            })
+        };
+        let left = add_clip(&mut app, hold(0.0));
+        let right = add_clip(&mut app, hold(10.0));
+        let arm = spawn(&mut app, &["root", "arm"], "arm", &left);
+        run_steps(&mut app, 1);
+        let x = |app: &App| app.world().get::<Transform>(arm).unwrap().translation.x;
+        assert!(x(&app).abs() < 1e-5);
+
+        let world = app.world_mut();
+        let mut players = world.query::<&mut AnimationPlayer>();
+        players.single_mut(world).unwrap().inertialize(right, 1.0);
+        // Разница 10 без скорости: многочлен пятой степени в середине — ровно половина
+        run_steps(&mut app, 1);
+        assert!((x(&app) - 5.0).abs() < 1e-3, "середина: {}", x(&app));
+        let world = app.world_mut();
+        let player = players.single(world).unwrap();
+        assert!(
+            player.layer(0).unwrap().fading.is_none(),
+            "старый клип не считается"
+        );
+        run_steps(&mut app, 1);
+        assert!(
+            (x(&app) - 10.0).abs() < 1e-5,
+            "переход закончен: {}",
+            x(&app)
+        );
+    }
+
+    /// Лиса, Walk → Run за 0.4 с: инерциализация без рывка, как кроссфейд, и в конце
+    /// поза чистого бега.
+    #[test]
+    fn fox_inertialization_is_as_smooth_as_crossfade() {
+        let (walk, run) = (1, 2);
+        // Наибольший поворот ноги за шаг на отрезке 1.5 с; переход — на 0.5 с
+        let largest_turn = |transition: Option<bool>| {
+            let (mut app, root, bones, animations, skeleton) = fox();
+            app.world_mut()
+                .entity_mut(root)
+                .insert(AnimationPlayer::new(animations[walk].clone()));
+            app.world_mut()
+                .insert_resource(FixedTime::new(Duration::from_secs_f64(1.0 / 60.0), 4));
+            let leg = bones.entities[usize::from(skeleton.bone("b_LeftLeg01_015").unwrap())];
+            let start = Instant::now();
+            app.update_at(start);
+            let (mut previous, mut largest, mut last) = (None, 0.0_f32, Quat::IDENTITY);
+            for step in 1..=90_u32 {
+                if step == 30 {
+                    let mut players = app.world_mut().query::<&mut AnimationPlayer>();
+                    let world = app.world_mut();
+                    let mut player = players.get_mut(world, root).unwrap();
+                    let clip = animations[run].clone();
+                    match transition {
+                        Some(true) => player.inertialize(clip, 0.4),
+                        Some(false) => player.crossfade(clip, 0.4),
+                        None => player.play(clip),
+                    };
+                }
+                app.update_at(start + Duration::from_secs_f64(f64::from(step) / 60.0));
+                let rotation = app.world().get::<Transform>(leg).unwrap().rotation;
+                if let Some(previous) = previous {
+                    largest = largest.max(rotation.angle_between(previous));
+                }
+                previous = Some(rotation);
+                last = rotation;
+            }
+            (largest, last)
+        };
+        let (cut, run_pose) = largest_turn(None);
+        let (crossfade, _) = largest_turn(Some(false));
+        let (inertial, inertial_pose) = largest_turn(Some(true));
+        assert!(
+            inertial <= crossfade * 1.1 && inertial < cut,
+            "инерциализация {inertial:.4}, кроссфейд {crossfade:.4}, мгновенная смена {cut:.4} рад за шаг"
+        );
+        assert!(
+            inertial_pose.dot(run_pose).abs() > 0.9999,
+            "после перехода — чистый бег"
+        );
     }
 
     #[test]
