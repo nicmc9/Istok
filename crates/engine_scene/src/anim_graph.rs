@@ -189,6 +189,11 @@ pub struct StateDef {
     pub looping: bool,
     #[serde(default)]
     pub transitions: Vec<TransitionDef>,
+    /// Вес целей IK (`crate::Ik`) в этом состоянии: `{"feet": 0.0}` в прыжке. Граф ведёт
+    /// цели, названные хоть в одном состоянии слоя; где цель не названа, её вес 1.
+    /// Меняется плавно, за время перехода.
+    #[serde(default)]
+    pub ik: BTreeMap<String, f32>,
 }
 
 impl StateDef {
@@ -198,7 +203,15 @@ impl StateDef {
             motion,
             looping: true,
             transitions: Vec::new(),
+            ik: BTreeMap::new(),
         }
+    }
+
+    /// Вес цели IK в этом состоянии.
+    #[must_use]
+    pub fn with_ik(mut self, goal: impl Into<String>, weight: f32) -> Self {
+        self.ik.insert(goal.into(), weight);
+        self
     }
 
     /// Клип играет один раз.
@@ -407,6 +420,8 @@ pub(crate) struct Layer {
     pub(crate) blend: LayerBlend,
     pub(crate) weight: f32,
     pub(crate) machine: Machine,
+    /// Цели IK, которые ведёт этот слой: названные хоть в одном его состоянии.
+    pub(crate) ik_goals: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +439,32 @@ pub(crate) struct State {
     pub(crate) motion: Motion,
     pub(crate) looping: bool,
     pub(crate) transitions: Vec<Transition>,
+    /// Вес целей IK в состоянии; остальные цели слоя — 1.
+    pub(crate) ik: Vec<(String, f32)>,
+}
+
+impl State {
+    /// Вес цели IK `goal` в этом состоянии.
+    pub(crate) fn ik_weight(&self, goal: &str) -> f32 {
+        self.ik
+            .iter()
+            .find(|(name, _)| name == goal)
+            .map_or(1.0, |(_, w)| w.clamp(0.0, 1.0))
+    }
+}
+
+/// Имена целей IK во всех состояниях машины, с вложенными.
+fn ik_goals(machine: &Machine, out: &mut Vec<String>) {
+    for state in &machine.states {
+        for (name, _) in &state.ik {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        if let Motion::Machine(inner) = &state.motion {
+            ik_goals(inner, out);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -530,11 +571,14 @@ fn compile(def: GraphDef, resolve: &mut ResolveClip) -> Result<AnimGraph, GraphE
                 let first = BoneMask::subtree(roots.next().unwrap_or_default());
                 roots.fold(first, BoneMask::and_subtree)
             });
+            let mut goals = Vec::new();
+            ik_goals(&machine, &mut goals);
             Ok(Layer {
                 mask,
                 blend: layer.blend,
                 weight: layer.weight.clamp(0.0, 1.0),
                 machine,
+                ik_goals: goals,
             })
         })
         .collect::<Result<_, GraphError>>()?;
@@ -617,6 +661,7 @@ impl Compiler<'_, '_> {
             motion,
             looping: def.looping,
             transitions,
+            ik: def.ik.into_iter().collect(),
         })
     }
 

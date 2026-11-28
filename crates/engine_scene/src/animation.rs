@@ -736,7 +736,7 @@ pub struct AnimationPlayer {
     layers: Vec<AnimationLayer>,
     /// Кадр спрайта текущего клипа: номер и UV. `None`, пока кадр не выбран.
     sprite: Option<(usize, [f32; 4])>,
-    pose: Pose,
+    pub(crate) pose: Pose,
     /// Позы слоёв выше базового, по одной на слой.
     layer_poses: Vec<Pose>,
     /// Root motion (АН-12): движение корня из базового слоя → движение сущности.

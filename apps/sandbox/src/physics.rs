@@ -85,6 +85,23 @@ pub fn create_assets(
 }
 
 /// Пирамида 4 × 4 → 1 из кубов и три мяча над ней.
+/// Неподвижная ступенька: центр и половины размеров, м (АН-13 — стопы лисы на ней с IK).
+pub fn spawn_step(commands: &mut Commands, demo: &PhysicsDemo, center: Vec3, half: Vec3) {
+    commands.spawn((
+        Mesh3d {
+            mesh: demo.cube_mesh.clone(),
+            materials: vec![Some(demo.cube_material.clone())],
+        },
+        RigidBody::Fixed,
+        Collider::cuboid(Vec3::splat(CUBE_HALF)),
+        Transform {
+            translation: center,
+            scale: half / CUBE_HALF,
+            ..Transform::default()
+        },
+    ));
+}
+
 pub fn spawn_pyramid(commands: &mut Commands, demo: &mut PhysicsDemo) {
     let size = CUBE_HALF * 2.0;
     for level in 0..4u8 {

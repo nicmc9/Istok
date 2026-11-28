@@ -14,8 +14,8 @@ use engine_ecs::prelude::*;
 use engine_math::{Vec2, Vec3};
 use engine_scene::{
     AdditiveReference, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask, Condition,
-    GraphDef, LayerBlend, LayerDef, MachineDef, MotionDef, ParamDef, ScenePlugin, SceneRoot,
-    SceneSpawned, StateDef, Transform, TransitionDef,
+    GraphDef, Ground, Ik, IkGoal, IkKind, LayerBlend, LayerDef, MachineDef, MotionDef, ParamDef,
+    ScenePlugin, SceneRoot, SceneSpawned, StateDef, Transform, TransitionDef,
 };
 
 const ORC: &str = "models/orc/orc.glb";
@@ -215,13 +215,26 @@ fn steps(c: &mut Criterion) {
     // АН-10: тот же blend space из двух клипов, но через граф. Разница с «blend space из
     // двух клипов» — цена аниматора
     attach_graph(&mut app);
-    group.bench_function(
+    bench_fixed(
+        &mut group,
+        &mut app,
         "граф: blend space из двух клипов/1000",
-        |b| {
-            b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
-        },
     );
+    // АН-13: поверх того же — IK, две стопы на полу и взгляд головы
+    attach_ik(&mut app);
+    bench_fixed(&mut group, &mut app, "граф + IK: две стопы и взгляд/1000");
     group.finish();
+}
+
+/// Шаг логики целиком — бенчмарк `name`.
+fn bench_fixed(
+    group: &mut criterion::BenchmarkGroup<criterion::measurement::WallTime>,
+    app: &mut App,
+    name: &str,
+) {
+    group.bench_function(name, |b| {
+        b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+    });
 }
 
 /// Граф на всех орках: idle ↔ move (blend space из двух клипов) по скорости, все в move.
@@ -267,6 +280,44 @@ fn attach_graph(app: &mut App) {
     for _ in 0..2 {
         app.world_mut().run_schedule(Stage::FixedUpdate);
     }
+}
+
+/// IK на всех орках: обе стопы (земля — пол) и голова на точку перед орком.
+fn attach_ik(app: &mut App) {
+    let leg = |side: &str| {
+        IkGoal::foot(
+            side,
+            format!("mixamorig:{side}UpLeg"),
+            format!("mixamorig:{side}Leg"),
+            format!("mixamorig:{side}Foot"),
+            format!("mixamorig:{side}ToeBase"),
+        )
+    };
+    let world = app.world_mut();
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<AnimationPlayer>>()
+        .iter(world)
+        .collect();
+    for root in roots {
+        let mut ik = Ik::default()
+            .with_pelvis("mixamorig:Hips")
+            .with_goal(leg("Left"))
+            .with_goal(leg("Right"))
+            .with_goal(IkGoal::look_at("look", "mixamorig:Head", Vec3::Z, 1.0).with_weight(1.0));
+        ik.set_target("look", Vec3::new(0.0, 1.6, 5.0));
+        for goal in ik.goals_mut() {
+            if let IkKind::Foot { ground, .. } = &mut goal.kind {
+                *ground = Some(Ground {
+                    point: Vec3::ZERO,
+                    normal: Vec3::Y,
+                });
+            }
+        }
+        world.entity_mut(root).insert(ik);
+    }
+    // Мировые матрицы для корней скелетов и сопоставление костей
+    app.world_mut().run_schedule(Stage::PostUpdate);
+    app.world_mut().run_schedule(Stage::FixedUpdate);
 }
 
 criterion_group!(benches, sampling, steps);

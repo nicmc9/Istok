@@ -18,6 +18,7 @@ mod blend_space;
 mod components;
 mod fx;
 mod gltf_scene;
+mod ik;
 mod inertia;
 mod pose;
 mod propagate;
@@ -44,6 +45,7 @@ pub use components::{
 };
 pub use fx::{Decal, Particle, ParticleCloud, ParticleEmitter};
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
+pub use ik::{Ground, Ik, IkGoal, IkKind, Probe};
 pub use propagate::{is_visible, propagate_transforms};
 pub use root_motion::RootMotion;
 
@@ -86,6 +88,7 @@ impl Plugin for ScenePlugin {
                     root_motion::prepare_root_motion,
                     animation::sample_poses,
                     root_motion::apply_root_motion,
+                    ik::solve_ik,
                     animation::write_poses,
                     animation::send_anim_events,
                     property::apply_properties,

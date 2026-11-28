@@ -6,12 +6,14 @@
 //! - Код меняет тело через компоненты: новый `Transform` — телепорт (у кинематических —
 //!   движение к цели), новая `Velocity` — скорость, новый масштаб — пересоздание формы.
 //! - Столкновения — сообщения [`CollisionEvent`], лучи — [`Physics::raycast`].
+//! - Земля под стопами для IK (`engine_scene::Ik`, цели `foot`) — лучом после шага.
 //! - CVar: `physics.enabled` — создать мир (по умолчанию нет), `physics.debug` — коллайдеры
 //!   линиями, `physics.paused` — остановить симуляцию.
 
 mod backend;
 mod components;
 mod debug;
+mod feet;
 mod sync;
 
 use engine_core::{App, CVar, CVarFlags, Plugin, Stage};
@@ -61,6 +63,7 @@ impl Plugin for PhysicsPlugin {
                     sync::push_changes,
                     sync::step,
                     sync::pull_results,
+                    feet::ground_feet,
                 )
                     .chain(),
             )

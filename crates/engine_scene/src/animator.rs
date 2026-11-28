@@ -23,7 +23,7 @@ use engine_ecs::prelude::*;
 use engine_math::Vec2;
 
 use crate::anim_graph::{AnimGraph, Check, Layer, Machine, Motion, State, TransitionBlend, Value};
-use crate::{AnimationLayer, AnimationPlayer};
+use crate::{AnimationLayer, AnimationPlayer, Ik};
 
 /// Переход на изменённое движение после перезагрузки графа, секунды.
 const RELOAD_BLEND: f32 = 0.2;
@@ -152,10 +152,11 @@ impl Animator {
         graph: &AnimGraph,
         clips: &Assets<AnimationClip>,
         player: &mut AnimationPlayer,
+        mut ik: Option<&mut Ik>,
         dt: f32,
     ) {
         if !self.bound {
-            self.bind(graph, player);
+            self.bind(graph, player, ik.as_deref_mut());
         }
         let Self { params, layers, .. } = self;
         for (index, (layer, run)) in graph.layers.iter().zip(layers.iter_mut()).enumerate() {
@@ -190,6 +191,9 @@ impl Animator {
                     blend,
                     index == 0,
                 );
+                if let Some(ik) = ik.as_deref_mut() {
+                    fade_ik(layer, state, ik, transition.duration);
+                }
             }
             if let Some(Motion::Space { x, y, .. }) =
                 leaf(&layer.machine, &run.path).map(|s| &s.motion)
@@ -213,7 +217,7 @@ impl Animator {
 
     /// Сопоставить граф с проигрывателем: параметры по именам, состояния — те же, что
     /// были (после перезагрузки), иначе вход машины.
-    fn bind(&mut self, graph: &AnimGraph, player: &mut AnimationPlayer) {
+    fn bind(&mut self, graph: &AnimGraph, player: &mut AnimationPlayer, mut ik: Option<&mut Ik>) {
         let old = std::mem::take(&mut self.params);
         self.params = graph
             .params
@@ -251,6 +255,9 @@ impl Animator {
                 let duration = if reload { RELOAD_BLEND } else { 0.0 };
                 let blend = TransitionBlend::Inertialize;
                 apply(state, layer, target, run, duration, blend, index == 0);
+            }
+            if let Some(ik) = ik.as_deref_mut() {
+                fade_ik(layer, state, ik, if reload { RELOAD_BLEND } else { 0.0 });
             }
         }
         self.bound = true;
@@ -409,18 +416,25 @@ fn apply(
     }
 }
 
+/// Веса целей IK, которые ведёт слой, — к значениям состояния за время перехода.
+fn fade_ik(layer: &Layer, state: &State, ik: &mut Ik, duration: f32) {
+    for goal in &layer.ik_goals {
+        ik.fade(goal, state.ik_weight(goal), duration);
+    }
+}
+
 /// Шаг логики всех аниматоров, параллельно — до выборки поз.
 pub(crate) fn drive_animators(
     fixed: Res<FixedTime>,
     graphs: Res<Assets<AnimGraph>>,
     clips: Res<Assets<AnimationClip>>,
-    mut animators: Query<(&mut Animator, &mut AnimationPlayer)>,
+    mut animators: Query<(&mut Animator, &mut AnimationPlayer, Option<&mut Ik>)>,
 ) {
     let _zone = tracing::trace_span!("drive_animators").entered();
     let step = fixed.step_secs();
     animators
         .par_iter_mut()
-        .for_each(|(mut animator, mut player)| {
+        .for_each(|(mut animator, mut player, mut ik)| {
             let Some(graph) = graphs.get_loaded(&animator.graph) else {
                 return;
             };
@@ -429,7 +443,7 @@ pub(crate) fn drive_animators(
             } else {
                 step * player.speed
             };
-            animator.step(graph, &clips, &mut player, dt);
+            animator.step(graph, &clips, &mut player, ik.as_deref_mut(), dt);
         });
 }
 
@@ -842,6 +856,58 @@ mod tests {
             "{}",
             x(&app, bones[0])
         );
+    }
+
+    /// Состояние графа ведёт вес цели IK: в прыжке стопы выключаются за время перехода.
+    #[test]
+    fn graph_state_fades_ik_weight() {
+        let mut app = app();
+        let (zero, ten) = (hold(&mut app, "arm", 0.0), hold(&mut app, "arm", 10.0));
+        let machine = MachineDef::default()
+            .with_state(
+                StateDef::new("ground", clip(&zero)).with_transition(
+                    TransitionDef::to("jump")
+                        .when(Condition::is("air"))
+                        .duration(1.0),
+                ),
+            )
+            .with_state(
+                StateDef::new("jump", clip(&ten))
+                    .with_ik("feet", 0.0)
+                    .with_transition(
+                        TransitionDef::to("ground")
+                            .when(Condition::not("air"))
+                            .duration(0.0),
+                    ),
+            );
+        let graph = add_graph(
+            &mut app,
+            GraphDef::default()
+                .with_parameter("air", ParamDef::Bool(false))
+                .with_layer(LayerDef::new(machine)),
+        );
+        let (entity, _) = spawn(&mut app, &["arm"], &graph);
+        let ik = crate::Ik::default()
+            .with_goal(crate::IkGoal::foot("feet", "arm", "arm", "arm", "arm"))
+            .with_goal(crate::IkGoal::look_at("look", "arm", Vec3::Z, 1.0));
+        // IK работает с мировыми трансформами: без `Transform` персонаж ему не виден
+        app.world_mut()
+            .entity_mut(entity)
+            .insert((ik, Transform::default()));
+        let weights = |app: &App| {
+            let ik = app.world().get::<crate::Ik>(entity).unwrap();
+            [ik.goals()[0].weight(), ik.goals()[1].weight()]
+        };
+        run_steps(&mut app, 1);
+        assert_eq!(weights(&app), [1.0, 0.0], "«look» граф не ведёт");
+        animator(&mut app, entity).set_bool("air", true);
+        run_steps(&mut app, 1);
+        assert_eq!(weights(&app), [0.5, 0.0]);
+        run_steps(&mut app, 1);
+        assert_eq!(weights(&app), [0.0, 0.0]);
+        animator(&mut app, entity).set_bool("air", false);
+        run_steps(&mut app, 1);
+        assert_eq!(weights(&app), [1.0, 0.0], "вне прыжка — снова 1");
     }
 
     /// Граф из `assets/anim/fox.animgraph.ron` на лисе: клипы по путям из файла, скорость

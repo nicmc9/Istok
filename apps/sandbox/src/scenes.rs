@@ -9,8 +9,8 @@ use engine::assets::formats::{
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
 use engine::scene::{
-    AdditiveReference, AnimEvent, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask,
-    LayerBlend, SkeletonBones,
+    AdditiveReference, AnimEvent, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask, Ik,
+    IkGoal, LayerBlend, SkeletonBones,
 };
 
 use crate::camera::OrbitCamera;
@@ -128,6 +128,8 @@ pub fn setup(
     }
     if !matches!(scene.as_ref(), "sponza" | "helmet" | "fx" | "orcs") {
         crate::physics::spawn_pyramid(&mut commands, &mut demo);
+        // Под передними лапами лисы: без IK они в ступеньке, с IK (клавиша I) — на ней
+        crate::physics::spawn_step(&mut commands, &demo, FOX_STEP.0, FOX_STEP.1);
     }
     commands.insert_resource(demo);
     // Фоновая музыка: по кругу, шина Music (громкость — `audio.music_volume`). На Web
@@ -842,5 +844,84 @@ pub fn footsteps(
                 .with_speed(0.6),
             Transform::from_translation(place.0.w_axis.truncate()),
         ));
+    }
+}
+
+/// Ступенька под передними лапами лисы: центр и половины размеров, м.
+const FOX_STEP: (Vec3, Vec3) = (Vec3::new(2.2, 0.06, 0.45), Vec3::new(0.3, 0.06, 0.25));
+
+/// IK лисы (АН-13): четыре лапы на землю (таз опускается к нижней) и голова на камеру.
+/// Задние ноги: бедро → голень → скакательный сустав, касается подушка; передние —
+/// плечо → предплечье → кисть.
+fn fox_ik() -> Ik {
+    let hind = |side: &str, n: [u8; 4]| {
+        IkGoal::foot(
+            format!("{side} hind"),
+            format!("b_{side}Leg01_0{}", n[0]),
+            format!("b_{side}Leg02_0{}", n[1]),
+            format!("b_{side}Foot01_0{}", n[2]),
+            format!("b_{side}Foot02_0{}", n[3]),
+        )
+    };
+    let front = |side: &str, n: [&str; 3]| {
+        let paw = format!("b_{side}Hand_{}", n[2]);
+        IkGoal::foot(
+            format!("{side} front"),
+            format!("b_{side}UpperArm_{}", n[0]),
+            format!("b_{side}ForeArm_{}", n[1]),
+            paw.clone(),
+            paw,
+        )
+    };
+    Ik::default()
+        .with_pelvis("b_Hip_01")
+        .with_goal(hind("Left", [15, 16, 17, 18]))
+        .with_goal(hind("Right", [19, 20, 21, 22]))
+        .with_goal(front("Left", ["09", "010", "011"]))
+        .with_goal(front("Right", ["06", "07", "08"]))
+        // Морда лисы — ось (0.97, 0.23, 0) кости головы; не дальше 1 рад от анимации
+        .with_goal(
+            IkGoal::look_at("look", "b_Head_05", Vec3::new(0.974, 0.226, 0.0), 1.0)
+                .with_weight(1.0),
+        )
+}
+
+/// I — у лисы IK включается и выключается.
+pub fn toggle_ik(
+    mut commands: Commands,
+    input: Res<Input>,
+    server: Res<AssetServer>,
+    roots: Query<(Entity, &SceneRoot, Has<Ik>), With<AnimationPlayer>>,
+) {
+    if !input.key_pressed(Key::I) {
+        return;
+    }
+    for (entity, root, has_ik) in &roots {
+        let is_fox = server
+            .path(root.0.untyped_id())
+            .is_some_and(|path| path.ends_with("Fox.glb"));
+        if !is_fox {
+            continue;
+        }
+        if has_ik {
+            commands.entity(entity).remove::<Ik>();
+            engine::log::info!("IK выключен");
+        } else {
+            commands.entity(entity).insert(fox_ik());
+            engine::log::info!("IK: лапы на землю, взгляд на камеру");
+        }
+    }
+}
+
+/// Цель взгляда — камера.
+pub fn look_at_camera(
+    cameras: Query<&GlobalTransform, With<OrbitCamera>>,
+    mut iks: Query<&mut Ik>,
+) {
+    let Some(camera) = cameras.iter().next() else {
+        return;
+    };
+    for mut ik in &mut iks {
+        ik.set_target("look", camera.translation());
     }
 }
