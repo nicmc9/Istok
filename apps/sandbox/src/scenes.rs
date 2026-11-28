@@ -4,13 +4,13 @@ use std::borrow::Cow;
 
 use engine::CVarString;
 use engine::assets::formats::{
-    AnimationClip, ColorSpace, Curve, Gltf, Image, Keys, Material, Mesh, SpriteTrack,
+    AnimationClip, ColorSpace, Curve, Gltf, Image, Keys, Material, Mesh, Skeleton, SpriteTrack,
 };
 use engine::math::{Aabb, Vec2, Vec3};
 use engine::prelude::*;
 use engine::scene::{
-    AdditiveReference, AnimEvent, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask, Ik,
-    IkGoal, LayerBlend, SkeletonBones,
+    AdditiveReference, AnimEvent, AnimGraph, AnimationPlayer, Animator, BlendSpace, BoneMask,
+    HumanBone, Humanoid, Ik, IkGoal, LayerBlend, SkeletonBones, retarget,
 };
 
 use crate::camera::OrbitCamera;
@@ -102,6 +102,7 @@ pub fn setup(
             );
             model("models/orc/orc.glb", 2.0, Vec3::new(-2.2, 0.0, 0.0));
             model("models/khronos/Fox/Fox.glb", 1.0, Vec3::new(2.2, 0.0, 0.0));
+            model(CESIUM_MAN, 1.5, Vec3::new(-3.4, 0.0, 0.8));
             model(
                 "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Binary/Duck.glb",
                 0.8,
@@ -923,5 +924,117 @@ pub fn look_at_camera(
     };
     for mut ik in &mut iks {
         ik.set_target("look", camera.translation());
+    }
+}
+
+const CESIUM_MAN: &str = "models/khronos/CesiumMan/CesiumMan.glb";
+const ORC: &str = "models/orc/orc.glb";
+
+/// Кости `CesiumMan` как гуманоид (АН-14): свои имена, ключиц нет, кисть — последняя кость руки.
+fn cesium_man() -> Humanoid {
+    #[allow(clippy::enum_glob_use)] // перечисляются кости гуманоида
+    use HumanBone::*;
+    Humanoid::new([
+        (Hips, "Skeleton_torso_joint_1"),
+        (Spine, "Skeleton_torso_joint_2"),
+        (Chest, "torso_joint_3"),
+        (Neck, "Skeleton_neck_joint_1"),
+        (Head, "Skeleton_neck_joint_2"),
+        (LeftUpperArm, "Skeleton_arm_joint_L__4_"),
+        (LeftLowerArm, "Skeleton_arm_joint_L__3_"),
+        (LeftHand, "Skeleton_arm_joint_L__2_"),
+        (RightUpperArm, "Skeleton_arm_joint_R"),
+        (RightLowerArm, "Skeleton_arm_joint_R__2_"),
+        (RightHand, "Skeleton_arm_joint_R__3_"),
+        (LeftUpperLeg, "leg_joint_L_1"),
+        (LeftLowerLeg, "leg_joint_L_2"),
+        (LeftFoot, "leg_joint_L_3"),
+        (LeftToes, "leg_joint_L_5"),
+        (RightUpperLeg, "leg_joint_R_1"),
+        (RightLowerLeg, "leg_joint_R_2"),
+        (RightFoot, "leg_joint_R_3"),
+        (RightToes, "leg_joint_R_5"),
+    ])
+}
+
+/// Клип орка, пересчитанный для `CesiumMan`: считается один раз, по первому R.
+#[derive(Resource)]
+pub(crate) struct RetargetedOrc(Handle<AnimationClip>);
+
+/// R — `CesiumMan` играет клип орка (ретаргетинг) в такт с орком; второе R — свой клип.
+#[allow(clippy::too_many_arguments)] // система ECS: параметры — запрашиваемые данные
+pub fn toggle_retarget(
+    mut commands: Commands,
+    input: Res<Input>,
+    server: Res<AssetServer>,
+    gltfs: Res<Assets<Gltf>>,
+    skeletons: Res<Assets<Skeleton>>,
+    mut clips: ResMut<Assets<AnimationClip>>,
+    retargeted: Option<Res<RetargetedOrc>>,
+    mut players: Query<(&SceneRoot, &SkeletonBones, &mut AnimationPlayer)>,
+) {
+    if !input.key_pressed(Key::R) {
+        return;
+    }
+    let path_of = |root: &SceneRoot| server.path(root.0.untyped_id()).unwrap_or_default();
+    let find = |name: &str| {
+        players
+            .iter()
+            .find(|(root, _, _)| path_of(root).ends_with(name))
+            .map(|(root, bones, player)| (root.0.clone(), bones.skeleton.clone(), player.time()))
+    };
+    let (Some((orc_gltf, orc_skeleton, orc_time)), Some((man_gltf, man_skeleton, _))) =
+        (find(ORC), find(CESIUM_MAN))
+    else {
+        return;
+    };
+    let clip = if let Some(clip) = retargeted {
+        clip.0.clone()
+    } else {
+        let (Some(orc), Some(man), Some(source)) = (
+            skeletons.get_loaded(&orc_skeleton),
+            skeletons.get_loaded(&man_skeleton),
+            gltfs
+                .get_loaded(&orc_gltf)
+                .and_then(|g| g.animations.first())
+                .and_then(|c| clips.get_loaded(c)),
+        ) else {
+            return;
+        };
+        match retarget(
+            source,
+            (orc, &Humanoid::mixamo()),
+            (man, &cesium_man()),
+            30.0,
+        ) {
+            Ok(clip) => {
+                let handle = clips.add(clip);
+                commands.insert_resource(RetargetedOrc(handle.clone()));
+                handle
+            }
+            Err(error) => {
+                engine::log::warn!("{error}");
+                return;
+            }
+        }
+    };
+    let own = gltfs
+        .get_loaded(&man_gltf)
+        .and_then(|g| g.animations.first())
+        .cloned();
+    for (root, _, mut player) in &mut players {
+        if !path_of(root).ends_with(CESIUM_MAN) {
+            continue;
+        }
+        if player.current_clip() == Some(&clip) {
+            if let Some(own) = &own {
+                player.inertialize(own.clone(), 0.4);
+            }
+            engine::log::info!("CesiumMan: свой клип");
+        } else {
+            player.inertialize(clip.clone(), 0.4);
+            player.seek(orc_time);
+            engine::log::info!("CesiumMan: клип орка (ретаргетинг)");
+        }
     }
 }

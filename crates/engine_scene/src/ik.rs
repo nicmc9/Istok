@@ -284,14 +284,14 @@ impl Ik {
 
 /// Трансформ без матрицы: сдвиг, поворот, масштаб.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Trs {
-    translation: Vec3,
-    rotation: Quat,
-    scale: Vec3,
+pub(crate) struct Trs {
+    pub(crate) translation: Vec3,
+    pub(crate) rotation: Quat,
+    pub(crate) scale: Vec3,
 }
 
 impl Trs {
-    const IDENTITY: Self = Self {
+    pub(crate) const IDENTITY: Self = Self {
         translation: Vec3::ZERO,
         rotation: Quat::IDENTITY,
         scale: Vec3::ONE,
@@ -307,7 +307,7 @@ impl Trs {
     }
 
     /// `self` — родитель, `local` — в его координатах.
-    fn then(&self, local: Trs) -> Trs {
+    pub(crate) fn then(&self, local: Trs) -> Trs {
         Trs {
             translation: self.translation + self.rotation * (self.scale * local.translation),
             rotation: self.rotation * local.rotation,
@@ -316,7 +316,7 @@ impl Trs {
     }
 
     /// Вектор из мира — в координаты этого трансформа.
-    fn vector_to_local(&self, v: Vec3) -> Vec3 {
+    pub(crate) fn vector_to_local(&self, v: Vec3) -> Vec3 {
         (self.rotation.inverse() * v) / self.scale
     }
 }

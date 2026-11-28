@@ -23,6 +23,7 @@ mod inertia;
 mod pose;
 mod propagate;
 mod property;
+mod retarget;
 mod root_motion;
 
 use engine_assets::AssetAppExt;
@@ -47,6 +48,7 @@ pub use fx::{Decal, Particle, ParticleCloud, ParticleEmitter};
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
 pub use ik::{Ground, Ik, IkGoal, IkKind, Probe};
 pub use propagate::{is_visible, propagate_transforms};
+pub use retarget::{HumanBone, Humanoid, RetargetError, retarget};
 pub use root_motion::RootMotion;
 
 /// Подключает сцену. Требует `AssetPlugin` (для glTF).

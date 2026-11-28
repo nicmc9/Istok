@@ -79,6 +79,7 @@ impl Plugin for SandboxPlugin {
                     scenes::footsteps,
                     scenes::toggle_ik,
                     scenes::look_at_camera,
+                    scenes::toggle_retarget,
                     camera::orbit_camera,
                     report_stats,
                     update_hud,
