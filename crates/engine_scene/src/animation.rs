@@ -23,6 +23,7 @@ use engine_math::{Vec2, Vec3};
 use crate::BlendSpace;
 use crate::inertia::Inertia;
 use crate::pose::Pose;
+use crate::root_motion::{RootMotion, RootSampling, RootState, turn_track};
 
 use crate::Transform;
 
@@ -138,10 +139,10 @@ pub enum AdditiveReference {
 /// Шаг времени клипа — для событий: откуда и сколько секунд клипа пройдено
 /// (может быть больше длительности и отрицательным).
 #[derive(Debug, Clone, Copy)]
-struct Step {
-    from: f32,
-    delta: f32,
-    looping: bool,
+pub(crate) struct Step {
+    pub(crate) from: f32,
+    pub(crate) delta: f32,
+    pub(crate) looping: bool,
 }
 
 /// Что играет слой: один клип или blend space.
@@ -198,6 +199,8 @@ struct Sampling<'s> {
     skeleton: Option<&'s Skeleton>,
     mask: &'s [f32],
     additive: Option<AdditiveReference>,
+    /// Корень, с которого снимается движение (root motion); только у базового слоя.
+    root: Option<RootSampling>,
 }
 
 impl Motion {
@@ -244,17 +247,18 @@ impl Motion {
                 let from = playing.time;
                 let to = advance(from, dt, clip.duration, looping);
                 playing.time = to;
+                let step = Step {
+                    from,
+                    delta: dt,
+                    looping,
+                };
                 if let Some(skeleton) = sampling.skeleton {
-                    sample_bones(clip, playing, skeleton, weight, pose, sampling);
+                    sample_bones(clip, playing, skeleton, weight, pose, sampling, step);
                 }
                 Some(Advanced {
                     clip,
                     time: to,
-                    step: Step {
-                        from,
-                        delta: dt,
-                        looping,
-                    },
+                    step,
                 })
             }
             Self::Space(space) => space.advance(dt, looping, weight, clips, sampling, pose),
@@ -319,7 +323,13 @@ impl SpacePlaying {
             }
             gathered += share;
             if let Some(skeleton) = sampling.skeleton {
-                sample_bones(clip, playing, skeleton, share / gathered, pose, sampling);
+                let step = Step {
+                    from: from * clip.duration,
+                    delta: dt / cycle * clip.duration,
+                    looping,
+                };
+                let share = share / gathered;
+                sample_bones(clip, playing, skeleton, share, pose, sampling, step);
             }
         }
         let lead = &self.clips[self.dominant];
@@ -617,6 +627,7 @@ impl AnimationLayer {
         dt: f32,
         clips: &'a Assets<AnimationClip>,
         skeleton: Option<&Skeleton>,
+        root: Option<RootSampling>,
         pose: &mut Pose,
     ) -> Option<(&'a AnimationClip, f32)> {
         let looping = self.looping;
@@ -624,6 +635,7 @@ impl AnimationLayer {
             skeleton,
             mask: &self.mask_weights,
             additive: self.additive(),
+            root,
         };
         self.step = None;
         if let Some(transition) = self.transition.take()
@@ -727,6 +739,8 @@ pub struct AnimationPlayer {
     pose: Pose,
     /// Позы слоёв выше базового, по одной на слой.
     layer_poses: Vec<Pose>,
+    /// Root motion (АН-12): движение корня из базового слоя → движение сущности.
+    pub(crate) root: Option<RootState>,
     pub speed: f32,
     pub paused: bool,
 }
@@ -738,6 +752,7 @@ impl Default for AnimationPlayer {
             sprite: None,
             pose: Pose::default(),
             layer_poses: Vec::new(),
+            root: None,
             speed: 1.0,
             paused: false,
         }
@@ -803,6 +818,24 @@ impl AnimationPlayer {
         self.sprite
     }
 
+    /// Движение кости-корня из клипов базового слоя уходит в `Transform` сущности (АН-12).
+    /// `None` — выключено, корень двигается в позе.
+    pub fn set_root_motion(&mut self, root: Option<RootMotion>) -> &mut Self {
+        self.root = root.map(RootState::new);
+        self
+    }
+
+    pub fn root_motion(&self) -> Option<&RootMotion> {
+        self.root.as_ref().map(|r| &r.settings)
+    }
+
+    /// Движение корня за последний шаг логики в пространстве сущности: сдвиг (в её
+    /// единицах, до масштаба и поворота сущности) и поворот. Для `RootMotion::manual` —
+    /// применить самому.
+    pub fn root_delta(&self) -> Option<(Vec3, engine_math::Quat)> {
+        self.root.as_ref().map(|r| r.delta)
+    }
+
     /// Клип и время базового слоя — для дорожек свойств.
     pub(crate) fn base(&self) -> Option<(&Handle<AnimationClip>, f32)> {
         self.layers[0].current.as_ref()?.lead()
@@ -819,17 +852,22 @@ impl AnimationPlayer {
             .layers
             .split_first_mut()
             .expect("базовый слой есть всегда");
-        if let Some((clip, time)) = base.advance(dt, clips, skeleton, &mut self.pose)
+        let root = self.root.as_ref().and_then(RootState::sampling);
+        let advanced = base.advance(dt, clips, skeleton, root, &mut self.pose);
+        if let Some((clip, time)) = advanced
             && let Some(track) = &clip.sprite
         {
             self.sprite = track.frame_at(time);
+        }
+        if let Some(state) = self.root.as_mut() {
+            state.finish(self.pose.root);
         }
         self.layer_poses.resize_with(upper.len(), Pose::default);
         for (layer, layer_pose) in upper.iter_mut().zip(&mut self.layer_poses) {
             let Some(skeleton) = skeleton.filter(|_| layer.weight > 0.0) else {
                 // Невидимый слой: время идёт, позу не считаем
                 let mut unused = Pose::default();
-                layer.advance(dt, clips, None, &mut unused);
+                layer.advance(dt, clips, None, None, &mut unused);
                 continue;
             };
             if layer.mask_weights.len() != skeleton.len() {
@@ -840,12 +878,12 @@ impl AnimationPlayer {
             }
             if layer.additive().is_some() {
                 layer_pose.reset_identity(skeleton.len());
-                layer.advance(dt, clips, Some(skeleton), layer_pose);
+                layer.advance(dt, clips, Some(skeleton), None, layer_pose);
                 self.pose
                     .accumulate(layer_pose, layer.weight, &layer.mask_weights);
             } else {
                 layer_pose.start_from(&self.pose);
-                layer.advance(dt, clips, Some(skeleton), layer_pose);
+                layer.advance(dt, clips, Some(skeleton), None, layer_pose);
                 self.pose
                     .overlay(layer_pose, layer.weight, &layer.mask_weights);
             }
@@ -945,7 +983,7 @@ pub(crate) fn advance(time: f32, dt: f32, duration: f32, looping: bool) -> f32 {
 }
 
 /// Больше проходов клипа за шаг не разбираем: столько бывает только при ошибочной скорости.
-const MAX_PASSES: u32 = 64;
+pub(crate) const MAX_PASSES: u32 = 64;
 
 /// События, которые прошёл шаг, по порядку. Зацикленный клип — по проходам: хвост
 /// `[from, конец]`, целые проходы, начало `[0, to)`; поэтому шаг длиннее клипа ничего не
@@ -1058,7 +1096,7 @@ fn bind(clip: &AnimationClip, skeleton: &Skeleton) -> Vec<Option<u16>> {
 
 /// Дорожки костей клипа — в позу. Кости с весом 0 в маске слоя пропускаются: их значение
 /// всё равно не попадёт в итог. Пустая маска — все кости. `additive` — в позу идёт
-/// разница с опорным значением дорожки.
+/// разница с опорным значением дорожки. С корня (`root`) снимается движение за `step`.
 fn sample_bones(
     clip: &AnimationClip,
     playing: &mut Playing,
@@ -1066,8 +1104,14 @@ fn sample_bones(
     weight: f32,
     pose: &mut Pose,
     sampling: Sampling,
+    step: Step,
 ) {
-    let Sampling { mask, additive, .. } = sampling;
+    let Sampling {
+        mask,
+        additive,
+        root,
+        ..
+    } = sampling;
     // Пусто — ещё не сопоставлен; другая длина — клип перезагрузился с другими дорожками
     let tracks = clip.bones.len();
     let references = if additive.is_some() { tracks } else { 0 };
@@ -1090,7 +1134,12 @@ fn sample_bones(
         if mask.get(bone).is_some_and(|&w| w <= 0.0) {
             continue;
         }
-        if let Some(sample) = track.sample_with(playing.time, cursor) {
+        if let Some(mut sample) = track.sample_with(playing.time, cursor) {
+            if let Some(root) = root.filter(|r| r.bone == bone) {
+                let turn = turn_track(&clip.bones, &playing.bones, bone);
+                let duration = clip.duration;
+                sample = root.extract(track, turn, sample, duration, step, weight, &mut pose.root);
+            }
             let sample = match playing.references.get(index) {
                 Some(&reference) => difference(sample, reference),
                 None => sample,

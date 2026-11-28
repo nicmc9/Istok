@@ -3,6 +3,8 @@
 use engine_assets::formats::{BoneSample, BoneTransform};
 use engine_math::{Quat, Vec3};
 
+use crate::root_motion::RootDelta;
+
 /// Поза скелета: локальные трансформы костей отдельными массивами по индексу кости.
 /// Буферы живут в проигрывателе и переиспользуются: в установившемся шаге аллокаций нет.
 #[derive(Debug, Clone, Default)]
@@ -12,6 +14,8 @@ pub(crate) struct Pose {
     pub(crate) scales: Vec<Vec3>,
     /// Кость двигает хотя бы один клип. Остальные кости в `Transform` не пишутся.
     pub(crate) driven: Vec<bool>,
+    /// Движение, снятое с корня за шаг (root motion), смешанное, как кости.
+    pub(crate) root: RootDelta,
 }
 
 impl Pose {
@@ -25,6 +29,7 @@ impl Pose {
         self.scales.extend(rest.iter().map(|b| b.scale));
         self.driven.clear();
         self.driven.resize(rest.len(), false);
+        self.root = RootDelta::default();
     }
 
     /// Нулевая разница для аддитивного слоя: сдвиг 0, поворот и масштаб единичные.

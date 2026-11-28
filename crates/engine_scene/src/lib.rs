@@ -22,6 +22,7 @@ mod inertia;
 mod pose;
 mod propagate;
 mod property;
+mod root_motion;
 
 use engine_assets::AssetAppExt;
 use engine_core::{App, Plugin, Stage};
@@ -44,6 +45,7 @@ pub use components::{
 pub use fx::{Decal, Particle, ParticleCloud, ParticleEmitter};
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
 pub use propagate::{is_visible, propagate_transforms};
+pub use root_motion::RootMotion;
 
 /// Подключает сцену. Требует `AssetPlugin` (для glTF).
 #[derive(Debug, Default)]
@@ -81,7 +83,9 @@ impl Plugin for ScenePlugin {
                 (
                     animation::link_bones,
                     animator::drive_animators,
+                    root_motion::prepare_root_motion,
                     animation::sample_poses,
+                    root_motion::apply_root_motion,
                     animation::write_poses,
                     animation::send_anim_events,
                     property::apply_properties,
