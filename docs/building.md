@@ -40,7 +40,9 @@ GL-контекст — GLES 3.2, compute-шейдеры включены. От�
 Меши и текстуры заливаются на GPU не больше `render.upload_budget_mb` мегабайт за кадр (8).
 `0` снимает ограничение. Один примитив или одна текстура больше бюджета уходит целиком.
 
-Сцена: `--cvar sandbox.scene=sponza` (`showcase`, `orcs`, `sponza`, `helmet`, `sprites`, `fx`).
+Сцена: `--cvar sandbox.scene=sponza` (`showcase`, `character`, `orcs`, `sponza`, `helmet`, `sprites`, `fx`).
+`character` — персонаж по [animation.md](animation.md): лиса ходит WASD или стрелками
+(относительно камеры), Shift — бег, L — оглядеться; лестница впереди.
 `orcs` — тысяча орков, пол и одно солнце с тенями. Скиннинг этой толпы — в вершинном шейдере:
 готовая поза тысячи копий не входит в `render.skin_budget_mb` (16). Один персонаж считается
 на compute, если GPU умеет. Выключить: `render.skin_compute false`.

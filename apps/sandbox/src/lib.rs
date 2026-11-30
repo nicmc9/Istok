@@ -4,6 +4,7 @@
 //! Скриншот: `--cvar render.screenshot=shot.png --cvar render.screenshot_exit=true`.
 
 mod camera;
+mod character;
 mod physics;
 mod save;
 mod scenes;
@@ -80,12 +81,14 @@ impl Plugin for SandboxPlugin {
                     scenes::toggle_ik,
                     scenes::look_at_camera,
                     scenes::toggle_retarget,
+                    character::read_input,
                     camera::orbit_camera,
                     report_stats,
                     update_hud,
                     physics::despawn_fallen,
                 ),
             );
+        app.add_systems(Stage::FixedUpdate, character::move_character);
         // События столкновений регистрирует плагин физики — без него система не соберётся в мир
         if engine::physics::PHYSICS_ENABLED.get() {
             app.add_systems(Stage::Update, physics::bounce_sounds);

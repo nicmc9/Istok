@@ -18,7 +18,7 @@ use crate::camera::OrbitCamera;
 pub static SCENE: CVar<CVarString> = CVar::new(
     "sandbox.scene",
     Cow::Borrowed("showcase"),
-    "Сцена: showcase, orcs, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
+    "Сцена: showcase, character, orcs, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
 );
 
 /// Доля клипа `0..1`, с которой стартует анимация. Без неё все копии начинают с нуля.
@@ -86,6 +86,11 @@ pub fn setup(
             (Vec3::new(0.0, 1.0, 0.0), 4.0)
         }
         "fx" => (Vec3::new(0.0, 0.4, 0.0), 3.5),
+        // Персонаж по docs/animation.md: лиса ходит клавишами (АН-19)
+        "character" => {
+            crate::character::spawn(&mut commands, &server);
+            (Vec3::new(0.0, 0.5, 0.0), 4.0)
+        }
         "orcs" => {
             spawn_orc_crowd(&mut commands, &server);
             // Один направленный источник: рассеянный свет гасим, иначе это второй свет.
@@ -125,7 +130,7 @@ pub fn setup(
     };
 
     spawn_floor(&mut commands, &mut meshes, &demo, scene.as_ref());
-    if !matches!(scene.as_ref(), "sponza" | "helmet" | "orcs") {
+    if !matches!(scene.as_ref(), "sponza" | "helmet" | "orcs" | "character") {
         let at = if scene.as_ref() == "fx" {
             Vec3::ZERO
         } else {
@@ -133,7 +138,9 @@ pub fn setup(
         };
         spawn_effects(&mut commands, &mut images, at);
     }
-    if !matches!(scene.as_ref(), "sponza" | "helmet" | "fx" | "orcs") {
+    if scene.as_ref() == "character" {
+        crate::character::spawn_steps(&mut commands, &demo);
+    } else if !matches!(scene.as_ref(), "sponza" | "helmet" | "fx" | "orcs") {
         crate::physics::spawn_pyramid(&mut commands, &mut demo);
         // Под передними лапами лисы: без IK они в ступеньке, с IK (клавиша I) — на ней
         crate::physics::spawn_step(&mut commands, &demo, FOX_STEP.0, FOX_STEP.1);
@@ -163,6 +170,9 @@ fn spawn_camera_and_light(
             // В `fx` камера смотрит круче вниз, иначе пятно на полу схлопывается в полоску.
             if scene == "fx" {
                 orbit.pitch = -0.55;
+            } else if scene == "character" {
+                // За спиной лисы: «вперёд» — к лестнице
+                orbit.yaw = 0.0;
             } else if scene == "orcs" {
                 // Сверху и вдоль рядов, чтобы прямоугольник сетки был в кадре целиком.
                 orbit.yaw = 0.0;
@@ -754,7 +764,10 @@ pub fn toggle_graph(
     input: Res<Input>,
     server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
-    mut players: Query<(Entity, &SceneRoot, &mut AnimationPlayer, Has<Animator>)>,
+    mut players: Query<
+        (Entity, &SceneRoot, &mut AnimationPlayer, Has<Animator>),
+        Without<crate::character::Character>,
+    >,
 ) {
     if !input.key_pressed(Key::G) {
         return;
@@ -784,7 +797,11 @@ pub fn toggle_graph(
 }
 
 /// Параметры графа: скорость ходит от 0 до 4 и обратно за 12 с, L — триггер «look».
-pub fn drive_graph(time: Res<Time>, input: Res<Input>, mut animators: Query<&mut Animator>) {
+pub fn drive_graph(
+    time: Res<Time>,
+    input: Res<Input>,
+    mut animators: Query<&mut Animator, Without<crate::character::Character>>,
+) {
     let cycle = (time.elapsed().as_secs_f32() * std::f32::consts::TAU / 12.0).cos();
     let look = input.key_pressed(Key::L);
     for mut animator in &mut animators {
@@ -860,7 +877,7 @@ const FOX_STEP: (Vec3, Vec3) = (Vec3::new(2.2, 0.06, 0.45), Vec3::new(0.3, 0.06,
 /// IK лисы (АН-13): четыре лапы на землю (таз опускается к нижней) и голова на камеру.
 /// Задние ноги: бедро → голень → скакательный сустав, касается подушка; передние —
 /// плечо → предплечье → кисть.
-fn fox_ik() -> Ik {
+pub(crate) fn fox_ik() -> Ik {
     let hind = |side: &str, n: [u8; 4]| {
         IkGoal::foot(
             format!("{side} hind"),
@@ -893,12 +910,15 @@ fn fox_ik() -> Ik {
         )
 }
 
+/// Проигрыватель витрины: не персонаж сцены `character` — тот управляется сам.
+type ShowcasePlayer = (With<AnimationPlayer>, Without<crate::character::Character>);
+
 /// I — у лисы IK включается и выключается.
 pub fn toggle_ik(
     mut commands: Commands,
     input: Res<Input>,
     server: Res<AssetServer>,
-    roots: Query<(Entity, &SceneRoot, Has<Ik>), With<AnimationPlayer>>,
+    roots: Query<(Entity, &SceneRoot, Has<Ik>), ShowcasePlayer>,
 ) {
     if !input.key_pressed(Key::I) {
         return;

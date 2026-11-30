@@ -1,0 +1,35 @@
+// Граф лисы для сцены `character` (АН-19, docs/animation.md).
+// speed — скорость лисы в единицах её скелета в секунду: точки blend space стоят на скоростях,
+// с которыми лапы идут в самих клипах (Walk — 134, Run — 266), поэтому лапы не скользят.
+// look — триггер: оглядеться верхом тела поверх любого движения.
+(
+    clips: {
+        "survey": "../models/khronos/Fox/Fox.glb#Animation0",
+        "walk": "../models/khronos/Fox/Fox.glb#Animation1",
+        "run": "../models/khronos/Fox/Fox.glb#Animation2",
+    },
+    parameters: {
+        "speed": Float(0.0),
+        "look": Trigger,
+    },
+    layers: [
+        // Всё тело: стоит или идёт / бежит по скорости
+        (machine: (
+            states: [
+                (name: "idle", motion: Clip("survey"),
+                 transitions: [(to: "move", when: [Greater("speed", 20.0)], duration: 0.25)]),
+                (name: "move", motion: Line(points: [(134.0, "walk"), (266.0, "run")], x: "speed"),
+                 transitions: [(to: "idle", when: [Less("speed", 10.0)], duration: 0.3)]),
+            ],
+        )),
+        // Верх тела: оглядеться один раз и вернуться
+        (mask: ["b_Spine01_02"], machine: (
+            states: [
+                (name: "none"),
+                (name: "look", motion: Clip("survey"), looping: false,
+                 transitions: [(to: "none", exit_time: 1.0, duration: 0.5)]),
+            ],
+            any: [(to: "look", when: [Trigger("look")], duration: 0.3)],
+        )),
+    ],
+)
