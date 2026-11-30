@@ -2,7 +2,7 @@ use engine_assets::formats::{Gltf, Mesh};
 use engine_assets::{Assets, Handle};
 use engine_ecs::prelude::*;
 
-use crate::{Mesh3d, Transform};
+use crate::{Mesh3d, MorphWeights, Transform};
 
 /// Разворачивает сцену glTF в дерево сущностей-потомков, когда файл загрузится.
 ///
@@ -106,8 +106,8 @@ fn spawn_node(
     let mut entity = commands.spawn((transform, ChildOf(parent), Name::new(node.name.clone())));
     if let Some(mesh_index) = node.mesh {
         let mesh = gltf.meshes[mesh_index].clone();
-        let materials = meshes
-            .get_loaded(&mesh)
+        let loaded = meshes.get_loaded(&mesh);
+        let materials = loaded
             .map(|m| {
                 m.primitives
                     .iter()
@@ -115,6 +115,9 @@ fn spawn_node(
                     .collect()
             })
             .unwrap_or_default();
+        if let Some(loaded) = loaded.filter(|m| m.morph_count() > 0) {
+            entity.insert(MorphWeights(loaded.morph_weights.clone()));
+        }
         entity.insert(Mesh3d { mesh, materials });
     }
     let id = entity.id();

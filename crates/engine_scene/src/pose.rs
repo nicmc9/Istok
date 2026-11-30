@@ -16,6 +16,56 @@ pub(crate) struct Pose {
     pub(crate) driven: Vec<bool>,
     /// Движение, снятое с корня за шаг (root motion), смешанное, как кости.
     pub(crate) root: RootDelta,
+    /// Веса морфов узлов, которые двигает клип (АН-15).
+    pub(crate) morphs: Morphs,
+}
+
+/// Веса морфов в позе: отрезок весов на каждую кость-узел с мешем, которую двигает клип.
+/// Отрезок появляется при первой записи за шаг, начиная с нулей. Буферы переиспользуются.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Morphs {
+    /// Кость и её отрезок в `weights`.
+    slots: Vec<(u16, std::ops::Range<usize>)>,
+    weights: Vec<f32>,
+}
+
+impl Morphs {
+    pub(crate) fn clear(&mut self) {
+        self.slots.clear();
+        self.weights.clear();
+    }
+
+    /// Веса кости `bone` на `count` форм; нет — новый отрезок из нулей.
+    pub(crate) fn slot(&mut self, bone: u16, count: usize) -> &mut [f32] {
+        let range = if let Some((_, range)) = self.slots.iter().find(|(b, _)| *b == bone) {
+            range.clone()
+        } else {
+            let range = self.weights.len()..self.weights.len() + count;
+            self.weights.resize(range.end, 0.0);
+            self.slots.push((bone, range.clone()));
+            range
+        };
+        &mut self.weights[range]
+    }
+
+    pub(crate) fn get(&self, bone: u16) -> Option<&[f32]> {
+        self.slots
+            .iter()
+            .find(|(b, _)| *b == bone)
+            .map(|(_, range)| &self.weights[range.clone()])
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (u16, &[f32])> {
+        self.slots
+            .iter()
+            .map(|(bone, range)| (*bone, &self.weights[range.clone()]))
+    }
+
+    /// Копия другой позы без новых выделений, когда ёмкости хватает.
+    fn copy_from(&mut self, other: &Self) {
+        self.slots.clone_from(&other.slots);
+        self.weights.clone_from(&other.weights);
+    }
 }
 
 impl Pose {
@@ -30,6 +80,7 @@ impl Pose {
         self.driven.clear();
         self.driven.resize(rest.len(), false);
         self.root = RootDelta::default();
+        self.morphs.clear();
     }
 
     /// Нулевая разница для аддитивного слоя: сдвиг 0, поворот и масштаб единичные.
@@ -42,6 +93,8 @@ impl Pose {
         self.scales.resize(bones, Vec3::ONE);
         self.driven.clear();
         self.driven.resize(bones, false);
+        // Аддитивные слои веса морфов не трогают
+        self.morphs.clear();
     }
 
     /// Прибавляет разницу аддитивного слоя к костям, которые он двигает: поворот — справа,
@@ -69,6 +122,7 @@ impl Pose {
         self.scales.clone_from(&below.scales);
         self.driven.clear();
         self.driven.resize(below.driven.len(), false);
+        self.morphs.copy_from(&below.morphs);
     }
 
     /// Значение дорожки в кость. `weight < 1` — смешивание с тем, что уже в позе
@@ -102,6 +156,16 @@ impl Pose {
             self.rotations[bone] = self.rotations[bone].lerp(layer.rotations[bone], w);
             self.scales[bone] = self.scales[bone].lerp(layer.scales[bone], w);
             self.driven[bone] = true;
+        }
+        // Веса морфов слоя — так же, с весом слоя и маски
+        for (bone, values) in layer.morphs.iter() {
+            let w = weight * mask.get(usize::from(bone)).copied().unwrap_or(1.0);
+            if w <= 0.0 {
+                continue;
+            }
+            for (slot, value) in self.morphs.slot(bone, values.len()).iter_mut().zip(values) {
+                *slot += (value - *slot) * w;
+            }
         }
     }
 }

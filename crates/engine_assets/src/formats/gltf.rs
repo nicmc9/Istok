@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use engine_core::tasks::BoxedFuture;
 use engine_math::{Aabb, Quat, Vec3};
 
-use super::animation::{AnimationClip, BoneCurve, BoneTrack, Interpolation, Keys};
+use super::animation::{AnimationClip, BoneCurve, BoneTrack, Interpolation, Keys, MorphTrack};
 use super::image::{ColorSpace, Image};
 use super::skeleton::{BoneTransform, Skeleton};
 use crate::{Asset, AssetError, AssetLoader, Bytes, Handle, LoadContext};
@@ -29,6 +29,16 @@ pub struct Primitive {
     pub material: Option<usize>,
     /// Границы в локальных координатах меша — для отсечения.
     pub bounds: Aabb,
+    /// Формы морфов (blend shapes, АН-15): сдвиг каждой вершины для веса 1.
+    pub morph_targets: Vec<MorphTarget>,
+}
+
+/// Форма морфа: сдвиги позиций и нормалей по вершинам (нормалей может не быть).
+/// Вершина = поза + Σ вес · сдвиг.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
 }
 
 /// Меш. Вложенный ресурс: путь `файл.glb#Mesh0`.
@@ -36,6 +46,19 @@ pub struct Primitive {
 pub struct Mesh {
     pub name: String,
     pub primitives: Vec<Primitive>,
+    /// Веса морфов по умолчанию — по одному на форму (у всех примитивов меша их поровну).
+    pub morph_weights: Vec<f32>,
+}
+
+impl Mesh {
+    /// Сколько форм морфов у меша.
+    pub fn morph_count(&self) -> usize {
+        self.primitives
+            .iter()
+            .map(|p| p.morph_targets.len())
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 impl Asset for Mesh {
@@ -53,6 +76,10 @@ impl Asset for Mesh {
                     + size_of_slice(&p.joints)
                     + size_of_slice(&p.weights)
                     + size_of_slice(&p.indices)
+                    + p.morph_targets
+                        .iter()
+                        .map(|t| size_of_slice(&t.positions) + size_of_slice(&t.normals))
+                        .sum::<u64>()
             })
             .sum()
     }
@@ -90,7 +117,9 @@ impl Mesh {
                 indices: vec![0, 2, 1, 0, 3, 2],
                 material: None,
                 bounds,
+                morph_targets: Vec::new(),
             }],
+            morph_weights: Vec::new(),
         }
     }
 }
@@ -179,7 +208,9 @@ impl Mesh {
                 indices,
                 material: None,
                 bounds,
+                morph_targets: Vec::new(),
             }],
+            morph_weights: Vec::new(),
         }
     }
 }
@@ -460,8 +491,16 @@ fn read_meshes(
                 |indices| indices.into_u32().collect(),
             );
             let bounds = Aabb::from_points(positions.iter().map(|p| Vec3::from_array(*p)));
+            let morph_targets = reader
+                .read_morph_targets()
+                .map(|(positions, normals, _)| MorphTarget {
+                    positions: positions.map(Iterator::collect).unwrap_or_default(),
+                    normals: normals.map(Iterator::collect).unwrap_or_default(),
+                })
+                .collect();
             primitives.push(Primitive {
                 bounds,
+                morph_targets,
                 normals: reader
                     .read_normals()
                     .map(Iterator::collect)
@@ -488,7 +527,20 @@ fn read_meshes(
             });
         }
         let name = mesh.name().unwrap_or_default().to_owned();
-        meshes.push(ctx.add_labeled(&format!("Mesh{}", mesh.index()), Mesh { name, primitives }));
+        let targets = primitives
+            .iter()
+            .map(|p| p.morph_targets.len())
+            .max()
+            .unwrap_or(0);
+        // Веса по умолчанию — из меша; нет их — все формы выключены
+        let mut morph_weights = mesh.weights().map(<[f32]>::to_vec).unwrap_or_default();
+        morph_weights.resize(targets, 0.0);
+        let mesh_value = Mesh {
+            name,
+            primitives,
+            morph_weights,
+        };
+        meshes.push(ctx.add_labeled(&format!("Mesh{}", mesh.index()), mesh_value));
     }
     Ok(meshes)
 }
@@ -527,8 +579,23 @@ fn read_animations(document: &gltf::Document, buffers: &[Bytes]) -> Vec<Animatio
                         v.into_f32().map(Quat::from_array).collect(),
                         interpolation,
                     )),
-                    // Веса морфов — АН-15
-                    ReadOutputs::MorphTargetWeights(_) => continue,
+                    ReadOutputs::MorphTargetWeights(weights) => {
+                        let values: Vec<f32> = weights.into_f32().collect();
+                        let per_key = if interpolation == Interpolation::CubicSpline {
+                            3
+                        } else {
+                            1
+                        };
+                        let targets = values.len() / (times.len() * per_key).max(1);
+                        clip = clip.with_morph(MorphTrack {
+                            node: bone_name(&channel.target().node()),
+                            targets,
+                            times,
+                            values,
+                            interpolation,
+                        });
+                        continue;
+                    }
                 };
                 clip = clip.with_bone(BoneTrack {
                     bone: bone_name(&channel.target().node()),
@@ -556,9 +623,13 @@ fn read_skeleton(
     nodes: &[Node],
     clips: &[AnimationClip],
 ) -> (Option<Skeleton>, Vec<usize>) {
+    // Узлы с дорожкой весов морфов — тоже «кости»: так проигрыватель находит их сущности
     let animated: HashSet<&str> = clips
         .iter()
-        .flat_map(|clip| clip.bones.iter().map(|track| track.bone.as_str()))
+        .flat_map(|clip| {
+            let bones = clip.bones.iter().map(|track| track.bone.as_str());
+            bones.chain(clip.morphs.iter().map(|track| track.node.as_str()))
+        })
         .collect();
     let names: Vec<String> = document.nodes().map(|node| bone_name(&node)).collect();
     let mut is_bone: Vec<bool> = names
@@ -708,5 +779,89 @@ mod tests {
         assert_outward(&sphere);
         assert!((sphere.primitives[0].bounds.max.y - 0.5).abs() < 1e-5);
         assert_outward(&Mesh::plane(2.0));
+    }
+
+    /// АН-15: куб с двумя формами — сдвиги вершин, веса по умолчанию и дорожка весов клипа.
+    #[test]
+    fn morph_cube_loads_targets_and_weights() {
+        use crate::formats::{AnimationClip, Skeleton};
+        use crate::{AssetPlugin, AssetServer, Assets};
+        use engine_core::{App, CVarSource, CVars};
+
+        let mut app = App::new();
+        app.world_mut()
+            .resource_mut::<CVars>()
+            .set("assets.root", "../../assets", CVarSource::LaunchArguments)
+            .unwrap();
+        app.add_plugin(engine_net::NetPlugin)
+            .add_plugin(AssetPlugin);
+        app.update();
+        let gltf = app
+            .world()
+            .resource::<AssetServer>()
+            .load::<Gltf>("models/khronos/AnimatedMorphCube/AnimatedMorphCube.glb");
+        for _ in 0..2000 {
+            app.update();
+            let server = app.world().resource::<AssetServer>();
+            if matches!(
+                server.is_loaded_with_dependencies(gltf.untyped_id()),
+                Ok(true)
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let world = app.world();
+        let gltf = world.resource::<Assets<Gltf>>().get_loaded(&gltf).unwrap();
+        let mesh = world
+            .resource::<Assets<Mesh>>()
+            .get_loaded(&gltf.meshes[0])
+            .unwrap();
+        let primitive = &mesh.primitives[0];
+        assert_eq!(mesh.morph_count(), 2);
+        assert_eq!(mesh.morph_weights, [0.0, 0.0]);
+        for target in &primitive.morph_targets {
+            assert_eq!(target.positions.len(), primitive.positions.len());
+            assert_eq!(target.normals.len(), primitive.positions.len());
+            assert!(
+                target
+                    .positions
+                    .iter()
+                    .any(|d| d.iter().any(|v| v.abs() > 1e-4)),
+                "форма сдвигает вершины"
+            );
+        }
+        let clip = world
+            .resource::<Assets<AnimationClip>>()
+            .get_loaded(&gltf.animations[0])
+            .unwrap();
+        assert_eq!(clip.morphs.len(), 1);
+        let track = &clip.morphs[0];
+        assert_eq!(
+            (track.node.as_str(), track.targets),
+            ("AnimatedMorphCube", 2)
+        );
+        // Где-то посреди клипа хоть одна форма включена
+        let mut cursor = 0;
+        let mut weights = [0.0_f32; 2];
+        let largest = (0..=20_u8)
+            .map(|i| {
+                weights = [0.0; 2];
+                track.sample_into(
+                    clip.duration * f32::from(i) / 20.0,
+                    &mut cursor,
+                    1.0,
+                    &mut weights,
+                );
+                weights[0].max(weights[1])
+            })
+            .fold(0.0_f32, f32::max);
+        assert!(largest > 0.5, "{largest}");
+        // Узел с весами — кость скелета: проигрыватель найдёт его сущность
+        let skeleton = world
+            .resource::<Assets<Skeleton>>()
+            .get_loaded(gltf.skeleton.as_ref().unwrap())
+            .unwrap();
+        assert!(skeleton.bone("AnimatedMorphCube").is_some());
     }
 }

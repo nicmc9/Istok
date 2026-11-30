@@ -1,5 +1,7 @@
 // Скиннинг на compute: один поток на вершину одного экземпляра.
 // Формула та же, что у vs_skinned: четыре кости, нормаль той же матрицей.
+// Морфы (АН-15) — до костей: вершина = поза + Σ вес · сдвиг формы. Сдвиги лежат по формам,
+// внутри формы по вершинам, по шесть f32 (позиция, нормаль).
 // Поза привязки читается как сырые f32 (vec3 в WGSL выровнен на 16 и не ложится на буфер).
 // Веса — 24 байта: четыре u16 и четыре f32. Результат — позиция и нормаль по 16 байт.
 
@@ -11,6 +13,8 @@ struct SkinnedVertex {
 struct SkinInstance {
     joint_offset: u32,
     output_base: u32,
+    // Начало весов морфов экземпляра в morph_weights
+    morph_offset: u32,
 };
 
 struct SkinParams {
@@ -19,6 +23,11 @@ struct SkinParams {
     instance_base: u32,
     // Шаг цикла: сколько потоков запущено вдоль X. Больше лимита — один поток считает несколько вершин.
     x_threads: u32,
+    // Форм морфов у примитива; 0 — без морфов
+    morph_count: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var<storage, read> bind_vertices: array<f32>;
@@ -27,6 +36,8 @@ struct SkinParams {
 @group(0) @binding(3) var<storage, read_write> skinned: array<SkinnedVertex>;
 @group(0) @binding(4) var<storage, read> skin_instances: array<SkinInstance>;
 @group(0) @binding(5) var<uniform> params: SkinParams;
+@group(0) @binding(6) var<storage, read> morph_deltas: array<f32>;
+@group(0) @binding(7) var<storage, read> morph_weights: array<f32>;
 
 fn joint_at(index: u32) -> mat4x4<f32> {
     return joint_matrices[index];
@@ -45,12 +56,21 @@ fn skin_one(index: u32) {
     let info = skin_instances[params.instance_base + instance];
 
     let base = vertex * 8u;
-    let position = vec3<f32>(bind_vertices[base], bind_vertices[base + 1u], bind_vertices[base + 2u]);
-    let normal = vec3<f32>(
+    var position = vec3<f32>(bind_vertices[base], bind_vertices[base + 1u], bind_vertices[base + 2u]);
+    var normal = vec3<f32>(
         bind_vertices[base + 3u],
         bind_vertices[base + 4u],
         bind_vertices[base + 5u],
     );
+    for (var shape = 0u; shape < params.morph_count; shape += 1u) {
+        let weight = morph_weights[info.morph_offset + shape];
+        if (weight == 0.0) {
+            continue;
+        }
+        let delta = (shape * params.vertex_count + vertex) * 6u;
+        position += weight * vec3<f32>(morph_deltas[delta], morph_deltas[delta + 1u], morph_deltas[delta + 2u]);
+        normal += weight * vec3<f32>(morph_deltas[delta + 3u], morph_deltas[delta + 4u], morph_deltas[delta + 5u]);
+    }
 
     // Little-endian: младшие 16 бит — первый индекс кости.
     let word = vertex * 6u;

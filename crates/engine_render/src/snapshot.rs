@@ -27,6 +27,10 @@ pub(crate) struct FrameSnapshot {
     /// Те же матрицы на предыдущем шаге логики, в том же порядке. Рендер смешивает их
     /// с `joints` по `alpha`, иначе скелет на частом экране движется ступеньками.
     pub prev_joints: Vec<Mat4>,
+    /// Веса морфов кадра подряд (АН-15); `DrawItem::morph` — начало своих. Как кости —
+    /// на двух шагах логики, рендер смешивает по `alpha`.
+    pub morphs: Vec<f32>,
+    pub prev_morphs: Vec<f32>,
     pub ui: crate::ui::UiFrame,
     /// Вершины глифов текста (в мире и поверх кадра).
     pub text: crate::text::TextFrame,
@@ -82,6 +86,8 @@ pub(crate) struct DrawItem {
     /// Скелетный меш: начало и число матриц в `FrameSnapshot::joints`. `prev`/`curr` тогда —
     /// поза привязки, только для отсечения.
     pub skin: Option<(u32, u32)>,
+    /// Примитив с морфами: начало и число весов в `FrameSnapshot::morphs`.
+    pub morph: Option<(u32, u32)>,
 }
 
 impl FrameSnapshot {

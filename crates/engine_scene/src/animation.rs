@@ -25,7 +25,7 @@ use crate::inertia::Inertia;
 use crate::pose::Pose;
 use crate::root_motion::{RootMotion, RootSampling, RootState, turn_track};
 
-use crate::Transform;
+use crate::{MorphWeights, Transform};
 
 /// Кости развёрнутого скелета: индекс кости в [`Skeleton`] → сущность.
 /// Добавляется на корень `SceneRoot` при развёртывании, если в файле есть скелет.
@@ -53,6 +53,9 @@ pub(crate) struct Playing {
     cursors: Vec<usize>,
     /// Опорное значение каждой дорожки для аддитивного слоя; пусто у обычного.
     references: Vec<BoneSample>,
+    /// Кость-узел для каждой дорожки весов морфов и курсор её ключа.
+    morph_bones: Vec<Option<u16>>,
+    morph_cursors: Vec<usize>,
 }
 
 impl Playing {
@@ -63,6 +66,8 @@ impl Playing {
             bones: Vec::new(),
             cursors: Vec::new(),
             references: Vec::new(),
+            morph_bones: Vec::new(),
+            morph_cursors: Vec::new(),
         }
     }
 
@@ -70,6 +75,7 @@ impl Playing {
     fn unbind(&mut self) {
         self.bones.clear();
         self.references.clear();
+        self.morph_bones.clear();
     }
 }
 
@@ -934,22 +940,31 @@ pub(crate) fn link_bones(
 /// Позы — в `Transform` костей, по одной записи на кость, параллельно.
 pub(crate) fn write_poses(
     players: Query<&AnimationPlayer>,
-    mut bones: Query<(&BoneOf, &mut Transform)>,
+    mut bones: Query<(&BoneOf, &mut Transform, Option<&mut MorphWeights>)>,
 ) {
     let _zone = tracing::trace_span!("write_poses").entered();
     // [Rust] Каждая кость меняет только свой `Transform`; проигрыватели — только чтение
-    bones.par_iter_mut().for_each(|(bone, mut transform)| {
-        let Ok(player) = players.get(bone.player) else {
-            return;
-        };
-        let pose = &player.pose;
-        let index = usize::from(bone.index);
-        if pose.driven.get(index).copied().unwrap_or(false) {
-            transform.translation = pose.translations[index];
-            transform.rotation = pose.rotations[index];
-            transform.scale = pose.scales[index];
-        }
-    });
+    bones
+        .par_iter_mut()
+        .for_each(|(bone, mut transform, morphs)| {
+            let Ok(player) = players.get(bone.player) else {
+                return;
+            };
+            let pose = &player.pose;
+            let index = usize::from(bone.index);
+            if pose.driven.get(index).copied().unwrap_or(false) {
+                transform.translation = pose.translations[index];
+                transform.rotation = pose.rotations[index];
+                transform.scale = pose.scales[index];
+            }
+            // Веса морфов узла, если клип их двигает (АН-15)
+            if let (Some(mut morphs), Some(weights)) = (morphs, pose.morphs.get(bone.index)) {
+                if morphs.0.len() < weights.len() {
+                    morphs.0.resize(weights.len(), 0.0);
+                }
+                morphs.0[..weights.len()].copy_from_slice(weights);
+            }
+        });
 }
 
 /// События текущих клипов всех слоёв с весом — сообщениями.
@@ -1146,6 +1161,44 @@ fn sample_bones(
             };
             pose.write(bone, sample, weight);
         }
+    }
+    sample_morphs(clip, playing, skeleton, weight, pose, sampling);
+}
+
+/// Дорожки весов морфов клипа — в позу (АН-15). Аддитивные слои веса не трогают.
+fn sample_morphs(
+    clip: &AnimationClip,
+    playing: &mut Playing,
+    skeleton: &Skeleton,
+    weight: f32,
+    pose: &mut Pose,
+    sampling: Sampling,
+) {
+    if clip.morphs.is_empty() || sampling.additive.is_some() {
+        return;
+    }
+    if playing.morph_bones.len() != clip.morphs.len() {
+        playing.morph_bones = clip.morphs.iter().map(|t| skeleton.bone(&t.node)).collect();
+        playing.morph_cursors = vec![0; clip.morphs.len()];
+    }
+    let tracks = clip
+        .morphs
+        .iter()
+        .zip(&playing.morph_bones)
+        .zip(&mut playing.morph_cursors);
+    for ((track, bone), cursor) in tracks {
+        let Some(bone) = *bone else {
+            continue;
+        };
+        if sampling
+            .mask
+            .get(usize::from(bone))
+            .is_some_and(|&w| w <= 0.0)
+        {
+            continue;
+        }
+        let slot = pose.morphs.slot(bone, track.targets);
+        track.sample_into(playing.time, cursor, weight, slot);
     }
 }
 
@@ -1788,6 +1841,167 @@ mod tests {
             "тест прошёл много циклов: {expected_steps}"
         );
         assert_eq!((steps, ends), (expected_steps, expected_ends));
+    }
+
+    /// Клип держит веса морфов узла «face».
+    fn morph_clip(app: &mut App, weights: [f32; 2]) -> Handle<AnimationClip> {
+        use engine_assets::formats::{Interpolation, MorphTrack};
+        let mut values = weights.to_vec();
+        values.extend(weights);
+        add_clip(
+            app,
+            AnimationClip::new("face").with_morph(MorphTrack {
+                node: "face".to_owned(),
+                targets: 2,
+                times: vec![0.0, 1.0],
+                values,
+                interpolation: Interpolation::Step,
+            }),
+        )
+    }
+
+    /// Узел «face» с весами морфов и проигрыватель. Возвращает проигрыватель и узел.
+    fn face(app: &mut App, clip: &Handle<AnimationClip>) -> (Entity, Entity) {
+        let node = spawn(app, &["face"], "face", clip);
+        app.world_mut()
+            .entity_mut(node)
+            .insert(crate::MorphWeights(vec![0.0, 0.0]));
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<AnimationPlayer>>()
+            .single(world)
+            .unwrap();
+        (player, node)
+    }
+
+    fn player_mut(app: &mut App, player: Entity) -> bevy_ecs::world::Mut<'_, AnimationPlayer> {
+        app.world_mut().get_mut::<AnimationPlayer>(player).unwrap()
+    }
+
+    fn morphs(app: &App, node: Entity) -> Vec<f32> {
+        app.world()
+            .get::<crate::MorphWeights>(node)
+            .unwrap()
+            .0
+            .clone()
+    }
+
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    #[test]
+    fn morph_weights_blend_like_bones() {
+        let mut app = app();
+        let smile = morph_clip(&mut app, [1.0, 0.0]);
+        let frown = morph_clip(&mut app, [0.0, 1.0]);
+        let (player, node) = face(&mut app, &smile);
+        run_steps(&mut app, 1);
+        assert!(
+            close(&morphs(&app, node), &[1.0, 0.0]),
+            "{:?}",
+            morphs(&app, node)
+        );
+
+        // Кроссфейд 1 с, шаг 0.5 с: на середине — поровну
+        player_mut(&mut app, player).crossfade(frown.clone(), 1.0);
+        run_steps(&mut app, 1);
+        assert!(
+            close(&morphs(&app, node), &[0.5, 0.5]),
+            "{:?}",
+            morphs(&app, node)
+        );
+        run_steps(&mut app, 1);
+        assert!(close(&morphs(&app, node), &[0.0, 1.0]));
+
+        // Верхний слой с весом 0.5 поверх
+        player_mut(&mut app, player)
+            .layer_mut(1)
+            .play(smile.clone())
+            .set_weight(0.5);
+        run_steps(&mut app, 1);
+        assert!(
+            close(&morphs(&app, node), &[0.5, 0.5]),
+            "{:?}",
+            morphs(&app, node)
+        );
+        player_mut(&mut app, player).layer_mut(1).stop();
+
+        // Инерциализация: старый клип не считается, разница затухает — в середине половина
+        player_mut(&mut app, player).inertialize(smile, 1.0);
+        run_steps(&mut app, 1);
+        assert!(
+            close(&morphs(&app, node), &[0.5, 0.5]),
+            "{:?}",
+            morphs(&app, node)
+        );
+        run_steps(&mut app, 1);
+        assert!(
+            close(&morphs(&app, node), &[1.0, 0.0]),
+            "{:?}",
+            morphs(&app, node)
+        );
+    }
+
+    /// Куб из glTF: веса морфов на узле меша идут по дорожке клипа.
+    #[test]
+    fn morph_cube_follows_clip() {
+        let mut app = app();
+        app.update();
+        let gltf = app
+            .world()
+            .resource::<AssetServer>()
+            .load::<Gltf>("models/khronos/AnimatedMorphCube/AnimatedMorphCube.glb");
+        let root = app.world_mut().spawn(SceneRoot(gltf.clone())).id();
+        for _ in 0..2000 {
+            app.update();
+            let world = app.world_mut();
+            if world.query::<&SceneSpawned>().iter(world).next().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let clip = app
+            .world()
+            .resource::<Assets<Gltf>>()
+            .get_loaded(&gltf)
+            .unwrap()
+            .animations[0]
+            .clone();
+        app.world_mut()
+            .entity_mut(root)
+            .insert(AnimationPlayer::new(clip.clone()));
+        let world = app.world_mut();
+        let node = world
+            .query_filtered::<Entity, With<crate::MorphWeights>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(morphs(&app, node), [0.0, 0.0], "веса меша по умолчанию");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            run_steps(&mut app, 1);
+            let player = app.world().get::<AnimationPlayer>(root).unwrap();
+            let time = player.time();
+            let clips = app.world().resource::<Assets<AnimationClip>>();
+            let mut expected = [0.0_f32; 2];
+            let mut cursor = 0;
+            clips.get_loaded(&clip).unwrap().morphs[0].sample_into(
+                time,
+                &mut cursor,
+                1.0,
+                &mut expected,
+            );
+            assert!(
+                close(&morphs(&app, node), &expected),
+                "{time}: {:?} ≠ {expected:?}",
+                morphs(&app, node)
+            );
+            seen.push(morphs(&app, node));
+        }
+        assert!(
+            seen.windows(2).any(|w| w[0] != w[1]),
+            "веса меняются: {seen:?}"
+        );
     }
 
     /// Развёрнутая лиса: приложение, корень, кости, клипы (Survey, Walk, Run), скелет.

@@ -396,3 +396,48 @@ fn render_copies(model: &str) -> Option<engine_render::RenderStats> {
     }
     Some(*app.world().resource::<engine_render::RenderStats>())
 }
+
+/// АН-15: формы морфов меняют картинку. Куб из glTF без скелета — его формы считает compute.
+#[test]
+fn morph_targets_change_the_cube() {
+    let Some(mut app) = scene_app("models/khronos/AnimatedMorphCube/AnimatedMorphCube.glb") else {
+        return;
+    };
+    let shot_with = |app: &mut App, weights: [f32; 2]| {
+        let world = app.world_mut();
+        for mut morphs in world
+            .query::<&mut engine_scene::MorphWeights>()
+            .iter_mut(world)
+        {
+            morphs.0 = weights.to_vec();
+        }
+        // Несколько шагов логики: веса смешиваются между шагами, ждём, пока устоятся
+        for _ in 0..20 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        screenshot(app)
+    };
+    let rest = shot_with(&mut app, [0.0, 0.0]);
+    let first = shot_with(&mut app, [1.0, 0.0]);
+    let second = shot_with(&mut app, [0.0, 1.0]);
+    let again = shot_with(&mut app, [0.0, 0.0]);
+    let stats = *app.world().resource::<RenderStats>();
+    if stats.gpu_tier != engine_render::GpuTier::Compute {
+        eprintln!("Пропуск: без compute морфы не считаются");
+        return;
+    }
+    assert!(stats.skin_compute >= 1, "куб с морфами — на compute");
+    for (name, shot) in [("первая", &first), ("вторая", &second)] {
+        let share = difference_share(&rest, shot);
+        assert!(
+            share > 0.01,
+            "{name} форма меняет {:.2}% пикселей",
+            share * 100.0
+        );
+    }
+    assert!(
+        difference_share(&rest, &again) < 0.002,
+        "без форм — как было"
+    );
+}

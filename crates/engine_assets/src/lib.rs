@@ -380,7 +380,9 @@ mod tests {
                 indices: Vec::new(),
                 material: None,
                 bounds: Aabb::EMPTY,
+                morph_targets: Vec::new(),
             }],
+            morph_weights: Vec::new(),
         };
         let older = app.world_mut().resource_mut::<Assets<Mesh>>().add(fat());
         let newer = app.world_mut().resource_mut::<Assets<Mesh>>().add(fat());

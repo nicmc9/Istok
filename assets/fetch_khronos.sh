@@ -7,7 +7,7 @@ set -euo pipefail
 
 REPO=https://github.com/KhronosGroup/glTF-Sample-Assets.git
 REV=8f492390ddc7a2ae221a1369ef560589cf8c70fb
-ALL=(Box BoxTextured DamagedHelmet CesiumMan Fox Sponza)
+ALL=(Box BoxTextured DamagedHelmet CesiumMan Fox AnimatedMorphCube Sponza)
 
 MODELS=("${@:-${ALL[@]}}")
 DEST="$(cd "$(dirname "$0")" && pwd)/models/khronos"

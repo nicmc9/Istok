@@ -77,6 +77,13 @@ impl GlobalTransform {
     }
 }
 
+/// Веса морфов меша на этой сущности (АН-15): по одному на форму, вершина = поза +
+/// Σ вес · сдвиг формы. Ставится при развёртывании glTF с весами меша по умолчанию;
+/// дальше их пишет проигрыватель (дорожка `weights`) или код.
+#[derive(Component, Debug, Clone, Default, PartialEq, Reflect)]
+#[reflect(Component, Default)]
+pub struct MorphWeights(pub Vec<f32>);
+
 /// Видимость. Скрытый объект не рисуется вместе с потомками.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default)]

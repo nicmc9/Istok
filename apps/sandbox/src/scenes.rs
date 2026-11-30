@@ -103,6 +103,12 @@ pub fn setup(
             model("models/orc/orc.glb", 2.0, Vec3::new(-2.2, 0.0, 0.0));
             model("models/khronos/Fox/Fox.glb", 1.0, Vec3::new(2.2, 0.0, 0.0));
             model(CESIUM_MAN, 1.5, Vec3::new(-3.4, 0.0, 0.8));
+            // Куб с морфами (АН-15): клип двигает веса форм, грани выгибаются
+            model(
+                "models/khronos/AnimatedMorphCube/AnimatedMorphCube.glb",
+                0.5,
+                Vec3::new(-2.4, 0.0, 2.0),
+            );
             model(
                 "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/Duck/glTF-Binary/Duck.glb",
                 0.8,

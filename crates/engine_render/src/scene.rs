@@ -162,8 +162,10 @@ struct Vertex {
 
 struct GpuPrimitive {
     vertices: wgpu::Buffer,
-    /// Индексы костей и веса — только у скелетных мешей.
+    /// Индексы костей и веса — у скелетных мешей и у мешей с морфами (одна кость).
     skin: Option<wgpu::Buffer>,
+    /// Сдвиги форм морфов и их число (АН-15) — только для compute.
+    morphs: Option<(wgpu::Buffer, u32)>,
     indices: wgpu::Buffer,
     index_count: u32,
     vertex_count: u32,
@@ -175,6 +177,7 @@ impl GpuPrimitive {
         self.vertices.size()
             + self.indices.size()
             + self.skin.as_ref().map_or(0, wgpu::Buffer::size)
+            + self.morphs.as_ref().map_or(0, |(buffer, _)| buffer.size())
     }
 }
 
@@ -238,6 +241,8 @@ struct DrawEntry {
     joint_slot: Option<u32>,
     /// Начало вершин в буфере compute. `None` — скиннинг в вершинном шейдере.
     skin_base: Option<u32>,
+    /// Начало весов морфов в буфере кадра; `None` — у примитива нет морфов.
+    morph: Option<u32>,
     model: Mat4,
     bounds: Aabb,
     /// Прошёл отсечение по фрустуму камеры.
@@ -354,6 +359,9 @@ struct SkinState {
     instances: Vec<crate::skin::SkinInstance>,
     /// Куда в `instance_data` попал каждый объект кадра (сцена и все слои теней).
     entry_slots: Vec<Vec<u32>>,
+    /// Веса морфов кадра, смешанные по `alpha`, и начало каждого меша в них.
+    morph_weights: Vec<f32>,
+    morph_slots: HashMap<u32, u32>,
 }
 
 struct SkinGroup {
@@ -361,6 +369,8 @@ struct SkinGroup {
     primitive: u32,
     vertex_count: u32,
     entries: Vec<usize>,
+    /// У примитива морфы: без compute их не посчитать, группа идёт туда вне очереди.
+    morphs: bool,
 }
 
 impl SkinGroup {
@@ -930,6 +940,8 @@ impl SceneRenderer {
         self.entries.clear();
         self.joint_data.clear();
         self.joint_slots.clear();
+        self.skin.morph_weights.clear();
+        self.skin.morph_slots.clear();
         for (index, draw) in snapshot.draws.iter().enumerate() {
             let Some(primitive) = self
                 .meshes
@@ -941,6 +953,7 @@ impl SceneRenderer {
             };
             let model = interpolate(&draw.prev, &draw.curr, alpha);
             let skin = draw.skin.filter(|_| primitive.skin.is_some());
+            let morphs = primitive.morphs.is_some();
             let mut world_bounds = primitive.bounds.transformed(&model);
             if skin.is_some() {
                 // Анимация выводит конечности за AABB позы привязки — берём с запасом
@@ -978,6 +991,10 @@ impl SceneRenderer {
             };
             let joint_slot =
                 skin.map(|(start, count)| self.joint_slot(snapshot, start, count, alpha));
+            let morph = draw
+                .morph
+                .filter(|_| skin.is_some() && morphs)
+                .map(|(start, count)| self.morph_slot(snapshot, start, count, alpha));
             let distance = (world_bounds.center() - camera_position).length_squared();
             self.entries.push(DrawEntry {
                 index,
@@ -986,6 +1003,7 @@ impl SceneRenderer {
                 distance,
                 joint_slot,
                 skin_base: None,
+                morph,
                 model,
                 bounds: world_bounds,
                 in_view,
@@ -1024,6 +1042,23 @@ impl SceneRenderer {
                 0,
             );
         }
+        slot
+    }
+
+    /// Веса морфов меша, смешанные между шагами по `alpha`: один отрезок на меш, даже если
+    /// примитивов несколько.
+    fn morph_slot(&mut self, snapshot: &FrameSnapshot, start: u32, count: u32, alpha: f32) -> u32 {
+        if let Some(&slot) = self.skin.morph_slots.get(&start) {
+            return slot;
+        }
+        let slot = u32::try_from(self.skin.morph_weights.len()).unwrap_or(0);
+        let range = start as usize..(start + count) as usize;
+        let weights = snapshot.morphs[range.clone()]
+            .iter()
+            .zip(&snapshot.prev_morphs[range])
+            .map(|(curr, prev)| prev + (curr - prev) * alpha);
+        self.skin.morph_weights.extend(weights);
+        self.skin.morph_slots.insert(start, slot);
         slot
     }
 
@@ -1143,6 +1178,9 @@ impl SceneRenderer {
         self.skin.jobs.clear();
         self.skin.instances.clear();
         if self.skin.gpu.is_none() || !crate::skin::RENDER_SKIN_COMPUTE.get() {
+            if self.entries.iter().any(|e| e.morph.is_some()) {
+                warn_morphs_without_compute();
+            }
             return 0;
         }
         let mut groups: Vec<SkinGroup> = Vec::new();
@@ -1163,11 +1201,14 @@ impl SceneRenderer {
                     primitive: draw.primitive,
                     vertex_count,
                     entries: vec![index],
+                    morphs: entry.morph.is_some(),
                 });
             }
         }
         let sizes: Vec<u64> = groups.iter().map(SkinGroup::bytes).collect();
-        let chosen = crate::skin::select_skin_groups(&sizes, crate::skin::skin_budget_bytes());
+        let required: Vec<bool> = groups.iter().map(|g| g.morphs).collect();
+        let budget = crate::skin::skin_budget_bytes();
+        let chosen = crate::skin::select_skin_groups(&sizes, &required, budget);
         let mut cursor = 0u32;
         let mut count = 0u32;
         for (group, on) in groups.iter().zip(chosen) {
@@ -1184,6 +1225,7 @@ impl SceneRenderer {
                 self.skin.instances.push(crate::skin::SkinInstance {
                     joint_offset: joint,
                     output_base: cursor,
+                    morph_offset: self.entries[index].morph.unwrap_or(0),
                 });
                 cursor = cursor.saturating_add(group.vertex_count);
                 count += 1;
@@ -1235,6 +1277,7 @@ impl SceneRenderer {
                     (
                         primitive.vertices.clone(),
                         weights.clone(),
+                        primitive.morphs.clone(),
                         job.vertex_count,
                         job.instance_base,
                         job.instance_count,
@@ -1247,10 +1290,11 @@ impl SceneRenderer {
         let passes: Vec<_> = owned
             .iter()
             .map(
-                |(vertices, weights, vertex_count, instance_base, instance_count)| {
+                |(vertices, weights, morphs, vertex_count, instance_base, instance_count)| {
                     crate::skin::SkinPass {
                         vertices,
                         weights,
+                        morphs: morphs.as_ref().map(|(buffer, count)| (buffer, *count)),
                         vertex_count: *vertex_count,
                         instance_base: *instance_base,
                         instance_count: *instance_count,
@@ -1263,7 +1307,8 @@ impl SceneRenderer {
             .gpu
             .as_mut()
             .unwrap_or_else(|| panic!("compute-скиннинг не создан"));
-        gpu.upload(device, queue, &joints, &instances, &passes);
+        let morph_weights = self.skin.morph_weights.clone();
+        gpu.upload(device, queue, &joints, &instances, &morph_weights, &passes);
     }
 
     /// До теней и сцены: поза пишется один раз и дальше только читается.
@@ -1997,17 +2042,53 @@ fn primitive_copy_bytes(primitive: &Primitive) -> u64 {
     let vertices = u64::try_from(primitive.positions.len()).unwrap_or(0)
         * u64::try_from(std::mem::size_of::<Vertex>()).unwrap_or(0);
     let indices = u64::try_from(primitive.indices.len()).unwrap_or(0) * 4;
-    let skin = if is_skinned(primitive) {
+    let skin = if needs_skin(primitive) {
         u64::try_from(primitive.positions.len()).unwrap_or(0)
             * u64::try_from(std::mem::size_of::<SkinVertex>()).unwrap_or(0)
     } else {
         0
     };
-    vertices + indices + skin
+    let morphs =
+        u64::try_from(primitive.morph_targets.len() * primitive.positions.len() * 24).unwrap_or(0);
+    vertices + indices + skin + morphs
 }
 
 fn is_skinned(primitive: &Primitive) -> bool {
     !primitive.joints.is_empty() && primitive.joints.len() == primitive.positions.len()
+}
+
+/// Формы морфов, которые подходят к вершинам примитива.
+fn has_morphs(primitive: &Primitive) -> bool {
+    !primitive.morph_targets.is_empty()
+        && primitive
+            .morph_targets
+            .iter()
+            .all(|t| t.positions.len() == primitive.positions.len())
+}
+
+/// Примитив идёт через скиннинг: скелетный или с морфами (тогда одна кость — сам узел).
+fn needs_skin(primitive: &Primitive) -> bool {
+    is_skinned(primitive) || has_morphs(primitive)
+}
+
+/// Не раз в кадр: морфы без compute не считаются, меш рисуется в позе без форм.
+fn warn_morphs_without_compute() {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!("Морфы считаются на compute: он выключен или недоступен, формы не видны");
+    }
+}
+
+/// Сдвиги форм для compute: по формам, внутри — по вершинам, шесть f32 (позиция, нормаль).
+fn morph_deltas(primitive: &Primitive) -> Vec<f32> {
+    let mut out = Vec::with_capacity(primitive.morph_targets.len() * primitive.positions.len() * 6);
+    for target in &primitive.morph_targets {
+        for vertex in 0..primitive.positions.len() {
+            out.extend(target.positions[vertex]);
+            out.extend(target.normals.get(vertex).copied().unwrap_or_default());
+        }
+    }
+    out
 }
 
 fn write_primitive(
@@ -2024,7 +2105,7 @@ fn write_primitive(
             uv: primitive.uvs.get(i).copied().unwrap_or_default(),
         })
         .collect();
-    let skinned = is_skinned(primitive);
+    let skinned = needs_skin(primitive);
     let mut usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
     if compute_skin && skinned {
         usage |= wgpu::BufferUsages::STORAGE;
@@ -2041,9 +2122,17 @@ fn write_primitive(
         wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
     );
     let skin = skinned.then(|| {
-        let skin: Vec<SkinVertex> = primitive
-            .joints
+        // Меш с морфами без скелета — одна кость на все вершины
+        let single = [[0_u16; 4]];
+        let joints: &[[u16; 4]] = if is_skinned(primitive) {
+            &primitive.joints
+        } else {
+            &single
+        };
+        let skin: Vec<SkinVertex> = joints
             .iter()
+            .cycle()
+            .take(primitive.positions.len())
             .zip(
                 primitive
                     .weights
@@ -2064,9 +2153,23 @@ fn write_primitive(
             usage,
         )
     });
+    let morphs = (compute_skin && has_morphs(primitive)).then(|| {
+        let deltas = morph_deltas(primitive);
+        let buffer = staged_buffer(
+            staging,
+            device,
+            encoder,
+            "morphs",
+            bytemuck::cast_slice(&deltas),
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let count = u32::try_from(primitive.morph_targets.len()).unwrap_or(0);
+        (buffer, count)
+    });
     GpuPrimitive {
         vertices,
         skin,
+        morphs,
         indices,
         index_count: u32::try_from(primitive.indices.len()).unwrap_or(u32::MAX),
         vertex_count: u32::try_from(primitive.positions.len()).unwrap_or(0),
@@ -2313,6 +2416,8 @@ fn assemble_pipelines(
         jobs: Vec::new(),
         instances: Vec::new(),
         entry_slots: Vec::new(),
+        morph_weights: Vec::new(),
+        morph_slots: HashMap::new(),
     };
     (built.pbr, built.lines, shadows, skin)
 }

@@ -447,6 +447,73 @@ fn unit(value: u32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------------------
+// Веса морфов
+
+/// Веса морфов узла (АН-15): у каждого ключа по значению на форму, подряд — как в glTF.
+/// У `CubicSpline` на ключ три группы: касательные входа, значения, касательные выхода.
+#[derive(Debug, Clone)]
+pub struct MorphTrack {
+    /// Узел с мешем — по имени, как кость.
+    pub node: String,
+    /// Форм на ключ.
+    pub targets: usize,
+    pub times: Vec<f32>,
+    pub values: Vec<f32>,
+    pub interpolation: Interpolation,
+}
+
+impl MorphTrack {
+    pub fn duration(&self) -> f32 {
+        self.times.last().copied().unwrap_or(0.0)
+    }
+
+    /// Веса в момент `time` — в `out` с весом `weight` (`out = lerp(out, значение, weight)`):
+    /// так клип подмешивается к позе, как дорожки костей. Без выделений памяти.
+    pub fn sample_into(&self, time: f32, cursor: &mut usize, weight: f32, out: &mut [f32]) {
+        let per_key = if self.interpolation == Interpolation::CubicSpline {
+            3
+        } else {
+            1
+        };
+        let n = self.targets;
+        if n == 0 || self.values.len() < self.times.len() * per_key * n {
+            return;
+        }
+        let Some((index, t, dt)) = locate(&self.times, time, cursor) else {
+            return;
+        };
+        let last = self.times.len() - 1;
+        let at = |key: usize, part: usize, i: usize| self.values[(key * per_key + part) * n + i];
+        for (i, slot) in out.iter_mut().enumerate().take(n) {
+            let value = match self.interpolation {
+                Interpolation::Step => at(index, 0, i),
+                Interpolation::Linear if index >= last => at(last, 0, i),
+                Interpolation::Linear => at(index, 0, i).interpolate(at(index + 1, 0, i), t),
+                Interpolation::CubicSpline if index >= last => at(last, 1, i),
+                Interpolation::CubicSpline => {
+                    let (t2, t3) = (t * t, t * t * t);
+                    f32::weighted_sum(
+                        [
+                            at(index, 1, i),
+                            at(index, 2, i),
+                            at(index + 1, 1, i),
+                            at(index + 1, 0, i),
+                        ],
+                        [
+                            2.0 * t3 - 3.0 * t2 + 1.0,
+                            (t3 - 2.0 * t2 + t) * dt,
+                            -2.0 * t3 + 3.0 * t2,
+                            (t3 - t2) * dt,
+                        ],
+                    )
+                }
+            };
+            *slot += (value - *slot) * weight;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // Клип
 
 /// Метка во времени клипа: шаг, удар, звук. Проигрыватель шлёт её сообщением.
@@ -478,6 +545,8 @@ pub struct AnimationClip {
     pub sprite: Option<SpriteTrack>,
     /// По возрастанию времени.
     pub events: Vec<ClipEvent>,
+    /// Веса морфов узлов (АН-15).
+    pub morphs: Vec<MorphTrack>,
 }
 
 impl AnimationClip {
@@ -505,6 +574,13 @@ impl AnimationClip {
         self.duration = self.duration.max(curve.duration());
         self.properties
             .push(PropertyTrack::new(component, field, curve));
+        self
+    }
+
+    #[must_use]
+    pub fn with_morph(mut self, track: MorphTrack) -> Self {
+        self.duration = self.duration.max(track.duration());
+        self.morphs.push(track);
         self
     }
 
@@ -545,7 +621,12 @@ impl Asset for AnimationClip {
             .as_ref()
             .map_or(0, |s| bytes_of(&s.frames) + bytes_of(&s.durations));
         let events: u64 = self.events.iter().map(|e| e.name.len() as u64 + 4).sum();
-        bones + properties + sprite + events + self.name.len() as u64
+        let morphs: u64 = self
+            .morphs
+            .iter()
+            .map(|m| bytes_of(&m.times) + bytes_of(&m.values))
+            .sum();
+        bones + properties + sprite + events + morphs + self.name.len() as u64
     }
 }
 

@@ -14,7 +14,7 @@ use engine_core::CVar;
 pub(crate) const OUTPUT_STRIDE: u64 = 32;
 /// Потоков в группе. То же число, что `@workgroup_size` в `skin.wgsl`.
 const WORKGROUP: u32 = 64;
-const PARAMS_SIZE: u64 = 16;
+const PARAMS_SIZE: u64 = 32;
 
 pub static RENDER_SKIN_COMPUTE: CVar<bool> = CVar::new(
     "render.skin_compute",
@@ -31,14 +31,22 @@ pub(crate) fn skin_budget_bytes() -> u64 {
     u64::from(RENDER_SKIN_BUDGET_MB.get()).saturating_mul(1024 * 1024)
 }
 
-/// Какие группы считать на compute. `sizes` — байты результата группы.
-/// Сначала маленькие: толпа не забирает бюджет у одного персонажа.
-pub(crate) fn select_skin_groups(sizes: &[u64], budget: u64) -> Vec<bool> {
+/// Какие группы считать на compute. `sizes` — байты результата группы, `required` — группы
+/// с морфами: без compute их формы не посчитать, они идут первыми даже сверх бюджета.
+/// Остальные — сначала маленькие: толпа не забирает бюджет у одного персонажа.
+pub(crate) fn select_skin_groups(sizes: &[u64], required: &[bool], budget: u64) -> Vec<bool> {
     let mut order: Vec<usize> = (0..sizes.len()).collect();
     order.sort_by_key(|&index| (sizes[index], index));
     let mut left = budget;
     let mut chosen = vec![false; sizes.len()];
+    for (index, _) in required.iter().enumerate().filter(|(_, r)| **r) {
+        chosen[index] = true;
+        left = left.saturating_sub(sizes[index]);
+    }
     for index in order {
+        if chosen[index] {
+            continue;
+        }
         let size = sizes[index];
         if size > 0 && size <= left {
             chosen[index] = true;
@@ -54,6 +62,8 @@ pub(crate) fn select_skin_groups(sizes: &[u64], budget: u64) -> Vec<bool> {
 pub(crate) struct SkinInstance {
     pub joint_offset: u32,
     pub output_base: u32,
+    /// Начало весов морфов экземпляра в буфере весов кадра (АН-15).
+    pub morph_offset: u32,
 }
 
 #[repr(C)]
@@ -63,12 +73,16 @@ struct SkinParams {
     instance_count: u32,
     instance_base: u32,
     x_threads: u32,
+    morph_count: u32,
+    pad: [u32; 3],
 }
 
 /// Один dispatch: буферы позы привязки этого примитива и диапазон экземпляров.
 pub(crate) struct SkinPass<'a> {
     pub vertices: &'a wgpu::Buffer,
     pub weights: &'a wgpu::Buffer,
+    /// Сдвиги форм морфов примитива и их число; `None` — без морфов.
+    pub morphs: Option<(&'a wgpu::Buffer, u32)>,
     pub vertex_count: u32,
     pub instance_base: u32,
     pub instance_count: u32,
@@ -90,6 +104,10 @@ pub(crate) struct SkinGpu {
     read_group: Option<wgpu::BindGroup>,
     params_buffer: Option<(wgpu::Buffer, u64)>,
     instance_buffer: Option<(wgpu::Buffer, u64)>,
+    /// Веса морфов кадра всех экземпляров подряд.
+    morph_weight_buffer: Option<(wgpu::Buffer, u64)>,
+    /// Заглушка для привязки сдвигов у примитивов без морфов.
+    empty: wgpu::Buffer,
     dispatches: Vec<Dispatch>,
 }
 
@@ -112,6 +130,13 @@ impl SkinGpu {
             read_group: None,
             params_buffer: None,
             instance_buffer: None,
+            morph_weight_buffer: None,
+            empty: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("skin_empty"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             dispatches: Vec::new(),
         })
     }
@@ -148,6 +173,7 @@ impl SkinGpu {
         queue: &wgpu::Queue,
         joints: &wgpu::Buffer,
         instances: &[SkinInstance],
+        morph_weights: &[f32],
         passes: &[SkinPass<'_>],
     ) {
         self.dispatches.clear();
@@ -157,6 +183,7 @@ impl SkinGpu {
         let out = self.output_buffer(device, passes);
         let params = self.params_buffer(device, queue, passes);
         let table = self.instance_buffer(device, queue, instances);
+        let weights = self.morph_weight_buffer(device, queue, morph_weights);
         self.read_group = Some(read_group(device, &self.read_layout, &out));
         let stride = u32::try_from(self.uniform_stride).unwrap_or(256);
         for (index, pass) in passes.iter().enumerate() {
@@ -169,8 +196,15 @@ impl SkinGpu {
             }
             let (groups, _) = dispatch_width(threads, self.max_groups);
             let offset = u32::try_from(index).unwrap_or(0).saturating_mul(stride);
-            let bind_group =
-                dispatch_group(device, &self.layout, pass, joints, &out, &table, &params);
+            let buffers = DispatchBuffers {
+                joints,
+                out: &out,
+                instances: &table,
+                params: &params,
+                morph_weights: &weights,
+                empty: &self.empty,
+            };
+            let bind_group = dispatch_group(device, &self.layout, pass, &buffers);
             self.dispatches.push(Dispatch {
                 bind_group,
                 offset,
@@ -229,6 +263,26 @@ impl SkinGpu {
         buffer
     }
 
+    fn morph_weight_buffer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        weights: &[f32],
+    ) -> wgpu::Buffer {
+        let bytes = bytemuck::cast_slice(weights);
+        let buffer = ensure(
+            device,
+            &mut self.morph_weight_buffer,
+            "skin_morph_weights",
+            u64::try_from(bytes.len().max(16)).unwrap_or(u64::MAX),
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        if !bytes.is_empty() {
+            queue.write_buffer(&buffer, 0, bytes);
+        }
+        buffer
+    }
+
     fn params_buffer(
         &mut self,
         device: &wgpu::Device,
@@ -246,6 +300,8 @@ impl SkinGpu {
                 instance_count: pass.instance_count,
                 instance_base: pass.instance_base,
                 x_threads: span,
+                morph_count: pass.morphs.map_or(0, |(_, count)| count),
+                pad: [0; 3],
             };
             let offset = index * stride;
             data[offset..offset + usize::try_from(PARAMS_SIZE).unwrap_or(16)]
@@ -315,6 +371,8 @@ fn compute_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             storage(2, true),
             storage(3, false),
             storage(4, true),
+            storage(6, true),
+            storage(7, true),
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
                 visibility: wgpu::ShaderStages::COMPUTE,
@@ -390,29 +448,39 @@ fn buffer_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_>
     }
 }
 
+/// Общие буферы кадра для группы привязок одного dispatch.
+struct DispatchBuffers<'a> {
+    joints: &'a wgpu::Buffer,
+    out: &'a wgpu::Buffer,
+    instances: &'a wgpu::Buffer,
+    params: &'a wgpu::Buffer,
+    morph_weights: &'a wgpu::Buffer,
+    empty: &'a wgpu::Buffer,
+}
+
 fn dispatch_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     pass: &SkinPass<'_>,
-    joints: &wgpu::Buffer,
-    out: &wgpu::Buffer,
-    instances: &wgpu::Buffer,
-    params: &wgpu::Buffer,
+    buffers: &DispatchBuffers<'_>,
 ) -> wgpu::BindGroup {
+    let deltas = pass.morphs.map_or(buffers.empty, |(buffer, _)| buffer);
     let entries = [
         buffer_entry(0, pass.vertices),
         buffer_entry(1, pass.weights),
-        buffer_entry(2, joints),
-        buffer_entry(3, out),
-        buffer_entry(4, instances),
+        buffer_entry(2, buffers.joints),
+        buffer_entry(3, buffers.out),
+        buffer_entry(4, buffers.instances),
         wgpu::BindGroupEntry {
             binding: 5,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: params,
+                buffer: buffers.params,
                 offset: 0,
                 size: NonZeroU64::new(PARAMS_SIZE),
             }),
         },
+        buffer_entry(6, deltas),
+        buffer_entry(7, buffers.morph_weights),
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("skin_dispatch"),
@@ -433,20 +501,31 @@ mod tests {
 
     #[test]
     fn crowd_stays_on_vertex_shader() {
-        let chosen = select_skin_groups(&[ORC_BODY * 1000, ORC_EXTRA * 1000], 16 * MB);
+        let chosen = select_skin_groups(&[ORC_BODY * 1000, ORC_EXTRA * 1000], &[false; 2], 16 * MB);
         assert_eq!(chosen, vec![false, false]);
     }
 
     #[test]
     fn one_character_fits_before_the_crowd() {
-        let chosen = select_skin_groups(&[ORC_BODY * 1000, ORC_BODY], 16 * MB);
+        let chosen = select_skin_groups(&[ORC_BODY * 1000, ORC_BODY], &[false; 2], 16 * MB);
         assert_eq!(chosen, vec![false, true]);
     }
 
     #[test]
     fn smaller_group_takes_the_budget_first() {
         let copies = 44u64;
-        let chosen = select_skin_groups(&[ORC_BODY * copies, ORC_EXTRA * copies], 16 * MB);
+        let chosen = select_skin_groups(
+            &[ORC_BODY * copies, ORC_EXTRA * copies],
+            &[false; 2],
+            16 * MB,
+        );
         assert_eq!(chosen, vec![false, true]);
+    }
+
+    /// Морфы без compute не посчитать: такая группа идёт первой даже сверх бюджета.
+    #[test]
+    fn morph_group_is_always_on_compute() {
+        let chosen = select_skin_groups(&[ORC_BODY * 1000, ORC_BODY], &[true, false], 16 * MB);
+        assert_eq!(chosen, vec![true, false], "бюджет съеден группой с морфами");
     }
 }

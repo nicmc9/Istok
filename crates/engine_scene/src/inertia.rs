@@ -138,13 +138,73 @@ struct BoneOffset {
     scale: VectorOffset,
 }
 
+/// Разница одного веса морфа (АН-15): кость-узел, форма, знак и затухание.
+#[derive(Debug, Clone, Copy, Default)]
+struct MorphOffset {
+    bone: u16,
+    count: usize,
+    index: usize,
+    sign: f32,
+    curve: Quintic,
+}
+
 /// Затухающая разница поз после перехода. Прибавляется к позе нового движения каждый шаг.
-/// Хранит только кости, где разница есть: остальные не стоят ничего.
+/// Хранит только кости и веса, где разница есть: остальные не стоят ничего.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Inertia {
     bones: Vec<BoneOffset>,
+    morphs: Vec<MorphOffset>,
     elapsed: f32,
     duration: f32,
+}
+
+/// Разницы весов морфов: у узлов обеих поз. Узел, который новое движение не двигает,
+/// плавно уходит к нулю.
+fn morph_offsets(
+    from: &Pose,
+    previous: &Pose,
+    to: &Pose,
+    dt: f32,
+    duration: f32,
+) -> Vec<MorphOffset> {
+    let mut out = Vec::new();
+    let bones = from
+        .morphs
+        .iter()
+        .chain(to.morphs.iter())
+        .map(|(bone, _)| bone);
+    let mut seen: Vec<u16> = Vec::new();
+    for bone in bones {
+        if seen.contains(&bone) {
+            continue;
+        }
+        seen.push(bone);
+        let old = from.morphs.get(bone).unwrap_or(&[]);
+        let new = to.morphs.get(bone).unwrap_or(&[]);
+        let before = previous.morphs.get(bone).unwrap_or(&[]);
+        let count = old.len().max(new.len());
+        for index in 0..count {
+            let at = |values: &[f32]| values.get(index).copied().unwrap_or(0.0);
+            let offset = at(old) - at(new);
+            if offset.abs() <= 1e-6 {
+                continue;
+            }
+            let sign = offset.signum();
+            let velocity = if dt > 0.0 {
+                (at(old) - at(before)) / dt
+            } else {
+                0.0
+            };
+            out.push(MorphOffset {
+                bone,
+                count,
+                index,
+                sign,
+                curve: Quintic::new(offset.abs(), velocity * sign, duration),
+            });
+        }
+    }
+    out
 }
 
 impl Inertia {
@@ -187,6 +247,7 @@ impl Inertia {
             .collect();
         Self {
             bones,
+            morphs: morph_offsets(from, previous, to, dt, duration),
             elapsed: 0.0,
             duration,
         }
@@ -216,6 +277,12 @@ impl Inertia {
                 pose.scales[bone] += offset.scale.at(time);
             }
             pose.driven[bone] = true;
+        }
+        for offset in &self.morphs {
+            let slot = pose.morphs.slot(offset.bone, offset.count);
+            if let Some(weight) = slot.get_mut(offset.index) {
+                *weight += offset.sign * offset.curve.at(time);
+            }
         }
     }
 }

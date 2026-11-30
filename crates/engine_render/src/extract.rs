@@ -9,8 +9,8 @@ use engine_ecs::prelude::*;
 use engine_math::Mat4;
 use engine_platform::Instant;
 use engine_scene::{
-    AmbientLight, Camera, DirectionalLight, GlobalTransform, Mesh3d, PointLight, SkinnedMesh,
-    SpotLight, Visibility, is_visible,
+    AmbientLight, Camera, DirectionalLight, GlobalTransform, Mesh3d, MorphWeights, PointLight,
+    SkinnedMesh, SpotLight, Visibility, is_visible,
 };
 
 use crate::ClearColor;
@@ -111,23 +111,34 @@ pub(crate) fn resend_assets(
 /// Максимум костей на скелет — размер массива в шейдере.
 pub(crate) const MAX_JOINTS: usize = 256;
 
-/// Матрицы костей одного скелетного меша на двух последних шагах логики.
-#[derive(Debug, Default)]
-struct JointHistory {
-    prev: Vec<Mat4>,
-    curr: Vec<Mat4>,
+/// Значения одного меша на двух последних шагах логики: матрицы костей или веса морфов.
+#[derive(Debug)]
+struct History<T> {
+    prev: Vec<T>,
+    curr: Vec<T>,
 }
 
-impl JointHistory {
+impl<T> Default for History<T> {
+    fn default() -> Self {
+        Self {
+            prev: Vec::new(),
+            curr: Vec::new(),
+        }
+    }
+}
+
+type JointHistory = History<Mat4>;
+
+impl<T: Clone> History<T> {
     /// Новые матрицы текущего шага. Если с прошлого раза был шаг логики, текущие
     /// становятся предыдущими. У нового меша предыдущие = текущим: без рывка в первом кадре.
     /// Буферы меняются местами, а не копируются — выделений в установившемся режиме нет.
-    fn advance(&mut self, stepped: bool, matrices: impl Iterator<Item = Mat4>) {
+    fn advance(&mut self, stepped: bool, values: impl Iterator<Item = T>) {
         if stepped {
             std::mem::swap(&mut self.prev, &mut self.curr);
         }
         self.curr.clear();
-        self.curr.extend(matrices);
+        self.curr.extend(values);
         if self.prev.len() != self.curr.len() {
             self.prev.clone_from(&self.curr);
         }
@@ -152,9 +163,32 @@ fn push_joints(
             globals.get(*entity).map_or(Mat4::IDENTITY, |g| g.0) * *inverse_bind
         });
     history.advance(stepped, matrices);
+    push_history(snapshot, history)
+}
+
+/// Матрицы истории — в снимок: начало и число.
+fn push_history(
+    snapshot: &mut crate::snapshot::FrameSnapshot,
+    history: &JointHistory,
+) -> (u32, u32) {
     let start = u32::try_from(snapshot.joints.len()).unwrap_or(u32::MAX);
     snapshot.joints.extend_from_slice(&history.curr);
     snapshot.prev_joints.extend_from_slice(&history.prev);
+    let count = u32::try_from(history.curr.len()).unwrap_or(u32::MAX);
+    (start, count)
+}
+
+/// Веса морфов меша — в снимок, текущий и предыдущий шаг (АН-15).
+fn push_morphs(
+    snapshot: &mut crate::snapshot::FrameSnapshot,
+    history: &mut History<f32>,
+    stepped: bool,
+    weights: &[f32],
+) -> (u32, u32) {
+    history.advance(stepped, weights.iter().copied());
+    let start = u32::try_from(snapshot.morphs.len()).unwrap_or(u32::MAX);
+    snapshot.morphs.extend_from_slice(&history.curr);
+    snapshot.prev_morphs.extend_from_slice(&history.prev);
     let count = u32::try_from(history.curr.len()).unwrap_or(u32::MAX);
     (start, count)
 }
@@ -166,6 +200,8 @@ pub(crate) struct InterpolationState {
     transforms: HashMap<Entity, (Mat4, Mat4)>,
     /// Матрицы костей скелетных мешей на двух шагах.
     skins: HashMap<Entity, JointHistory>,
+    /// Веса морфов мешей на двух шагах.
+    morphs: HashMap<Entity, History<f32>>,
     /// `None` до первого кадра: тогда «предыдущий» цвет = текущему, иначе фон первых
     /// кадров смешивался бы с нулевым (прозрачным чёрным) цветом.
     clear_color: Option<(crate::Color, crate::Color)>,
@@ -183,6 +219,15 @@ impl InterpolationState {
     }
 }
 
+/// Объект кадра: меш, трансформ, скелет и веса морфов, если есть.
+type DrawnObject = (
+    Entity,
+    &'static Mesh3d,
+    &'static GlobalTransform,
+    Option<&'static SkinnedMesh>,
+    Option<&'static MorphWeights>,
+);
+
 /// Заполняет снимок кадра и публикует его рендеру.
 #[allow(clippy::too_many_arguments)] // система ECS: параметры — это запрашиваемые данные
 pub(crate) fn extract_frame(
@@ -195,7 +240,7 @@ pub(crate) fn extract_frame(
     suns: Query<(&DirectionalLight, &GlobalTransform)>,
     points: Query<(&PointLight, &GlobalTransform)>,
     spots: Query<(&SpotLight, &GlobalTransform)>,
-    objects: Query<(Entity, &Mesh3d, &GlobalTransform, Option<&SkinnedMesh>)>,
+    objects: Query<DrawnObject>,
     globals: Query<&GlobalTransform>,
     visibility: Query<(&Visibility, Option<&ChildOf>)>,
     mut frontend: NonSendMut<RenderFrontend>,
@@ -245,7 +290,9 @@ pub(crate) fn extract_frame(
     snapshot.draws.clear();
     snapshot.joints.clear();
     snapshot.prev_joints.clear();
-    for (entity, mesh3d, global, skinned) in &objects {
+    snapshot.morphs.clear();
+    snapshot.prev_morphs.clear();
+    for (entity, mesh3d, global, skinned, weights) in &objects {
         if !is_visible(entity, &visibility) {
             continue;
         }
@@ -253,13 +300,26 @@ pub(crate) fn extract_frame(
             continue;
         };
         let (prev, curr) = state.update(entity, global.0, stepped);
-        let skin = skinned
-            .filter(|_| mesh.primitives.iter().any(|p| !p.joints.is_empty()))
-            .map(|skin| {
+        // Морфы считает compute-скиннинг: меш без скелета идёт как скелет из одной кости —
+        // своей мировой матрицы, — поэтому интерполяция и тени у него те же
+        let weights = weights.filter(|_| mesh.morph_count() > 0);
+        let skin = match skinned.filter(|_| mesh.primitives.iter().any(|p| !p.joints.is_empty())) {
+            Some(skin) => {
                 let history = state.skins.entry(entity).or_default();
-                push_joints(snapshot, history, stepped, skin, &globals)
-            });
-        for (index, _) in mesh.primitives.iter().enumerate() {
+                Some(push_joints(snapshot, history, stepped, skin, &globals))
+            }
+            None if weights.is_some() => {
+                let history = state.skins.entry(entity).or_default();
+                history.advance(stepped, std::iter::once(global.0));
+                Some(push_history(snapshot, history))
+            }
+            None => None,
+        };
+        let morph = weights.map(|w| {
+            let history = state.morphs.entry(entity).or_default();
+            push_morphs(snapshot, history, stepped, &w.0)
+        });
+        for (index, primitive) in mesh.primitives.iter().enumerate() {
             snapshot.draws.push(DrawItem {
                 mesh: mesh3d.mesh.id(),
                 primitive: u32::try_from(index).unwrap_or(u32::MAX),
@@ -270,6 +330,7 @@ pub(crate) fn extract_frame(
                 prev,
                 curr,
                 skin,
+                morph: morph.filter(|_| !primitive.morph_targets.is_empty()),
             });
         }
     }
@@ -284,6 +345,7 @@ pub(crate) fn extract_frame(
             .transforms
             .retain(|entity, _| objects.contains(*entity) || cameras.contains(*entity));
         state.skins.retain(|entity, _| objects.contains(*entity));
+        state.morphs.retain(|entity, _| objects.contains(*entity));
     }
 }
 
