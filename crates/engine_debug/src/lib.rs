@@ -6,8 +6,14 @@
 //! | F1 | сетка (`debug.grid`) |
 //! | F2 | границы мешей (`debug.bounds`) |
 //! | F3 | оси объектов (`debug.axes`) |
+//! | F6 | кости скелетов поверх сцены (`debug.skeleton`) |
 //!
-//! Окна: «Статистика» (кадры, рендер, ресурсы, сеть) и «Переменные» (редактор CVar).
+//! Окна: «Статистика» (кадры, рендер, ресурсы, сеть), «Переменные» (редактор CVar) и
+//! «Анимация» (слои, граф, IK, события выбранного персонажа; замедление времени).
+
+mod animation;
+
+pub use animation::DEBUG_SKELETON;
 
 use std::collections::HashMap;
 
@@ -20,16 +26,28 @@ use engine_net::NetStats;
 use engine_render::egui;
 use engine_render::{DEBUG_AXES, DEBUG_BOUNDS, DEBUG_GRID, DEBUG_UI, RenderStats, Ui};
 
-/// Подключает отладочный интерфейс. Требует `RenderPlugin`, `InputPlugin`, `NetPlugin`.
+/// Подключает отладочный интерфейс. Требует `RenderPlugin`, `InputPlugin`, `NetPlugin`,
+/// `ScenePlugin`.
 #[derive(Debug, Default)]
 pub struct DebugPlugin;
 
 impl Plugin for DebugPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<FrameRates>().add_systems(
-            Stage::Update,
-            (hotkeys, measure_rates, stats_window, cvars_window),
-        );
+        app.register_cvar(&DEBUG_SKELETON)
+            .init_resource::<FrameRates>()
+            .init_resource::<animation::AnimationDebug>()
+            .add_systems(
+                Stage::Update,
+                (
+                    hotkeys,
+                    measure_rates,
+                    stats_window,
+                    cvars_window,
+                    animation::collect_events,
+                    animation::draw_skeletons,
+                    animation::animation_window,
+                ),
+            );
     }
 }
 
@@ -55,6 +73,7 @@ fn hotkeys(input: Res<Input>, ui: Res<Ui>) {
         (Key::F1, &DEBUG_GRID),
         (Key::F2, &DEBUG_BOUNDS),
         (Key::F3, &DEBUG_AXES),
+        (Key::F6, &DEBUG_SKELETON),
     ] {
         if input.key_pressed(key) {
             cvar.set(!cvar.get());

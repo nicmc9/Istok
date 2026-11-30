@@ -22,7 +22,9 @@ use engine_core::FixedTime;
 use engine_ecs::prelude::*;
 use engine_math::Vec2;
 
-use crate::anim_graph::{AnimGraph, Check, Layer, Machine, Motion, State, TransitionBlend, Value};
+use crate::anim_graph::{
+    AnimGraph, Check, Layer, Machine, Motion, ParamValue, State, TransitionBlend,
+};
 use crate::{AnimationLayer, AnimationPlayer, Ik};
 
 /// Переход на изменённое движение после перезагрузки графа, секунды.
@@ -37,7 +39,7 @@ pub struct Animator {
     graph: Handle<AnimGraph>,
     /// Параметры: сначала — в порядке графа (условия ссылаются на индексы), дальше —
     /// заданные кодом, которых в графе нет.
-    params: Vec<(String, Value)>,
+    params: Vec<(String, ParamValue)>,
     layers: Vec<LayerRun>,
     /// Граф сопоставлен с проигрывателем. Сбрасывается при перезагрузке графа.
     bound: bool,
@@ -99,29 +101,36 @@ impl Animator {
     }
 
     pub fn set_float(&mut self, name: &str, value: f32) -> &mut Self {
-        self.set(name, Value::Float(value))
+        self.set(name, ParamValue::Float(value))
     }
 
     pub fn set_bool(&mut self, name: &str, value: bool) -> &mut Self {
-        self.set(name, Value::Bool(value))
+        self.set(name, ParamValue::Bool(value))
     }
 
     /// Поднять триггер: его заберёт первый переход, которому он нужен, на ближайшем шаге
     /// логики. Не понадобился за шаг — гаснет.
     pub fn trigger(&mut self, name: &str) -> &mut Self {
-        self.set(name, Value::Trigger(true))
+        self.set(name, ParamValue::Trigger(true))
     }
 
     pub fn float(&self, name: &str) -> Option<f32> {
         match self.get(name)? {
-            Value::Float(v) => Some(v),
+            ParamValue::Float(v) => Some(v),
             _ => None,
         }
     }
 
+    /// Все параметры с текущими значениями — для отладки (АН-18).
+    pub fn parameters(&self) -> impl Iterator<Item = (&str, ParamValue)> {
+        self.params
+            .iter()
+            .map(|(name, value)| (name.as_str(), *value))
+    }
+
     pub fn flag(&self, name: &str) -> Option<bool> {
         match self.get(name)? {
-            Value::Bool(v) => Some(v),
+            ParamValue::Bool(v) => Some(v),
             _ => None,
         }
     }
@@ -132,11 +141,11 @@ impl Animator {
         leaf(&graph.layers.get(layer)?.machine, path).map(|s| s.name.as_str())
     }
 
-    fn get(&self, name: &str) -> Option<Value> {
+    fn get(&self, name: &str) -> Option<ParamValue> {
         self.params.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
     }
 
-    fn set(&mut self, name: &str, value: Value) -> &mut Self {
+    fn set(&mut self, name: &str, value: ParamValue) -> &mut Self {
         match self.params.iter_mut().find(|(n, _)| n == name) {
             Some((_, v)) if v.same_kind(value) => *v = value,
             Some(_) => tracing::debug!("Animator: у параметра «{name}» другой тип"),
@@ -171,7 +180,7 @@ impl Animator {
                 // Триггеры условия забирает этот переход: другим слоям они уже не достанутся
                 for check in &transition.conditions {
                     if let Check::Trigger(i) = *check {
-                        params[i].1 = Value::Trigger(false);
+                        params[i].1 = ParamValue::Trigger(false);
                     }
                 }
                 let state = enter(&layer.machine, &mut run.path, level, transition.to);
@@ -199,7 +208,7 @@ impl Animator {
                 leaf(&layer.machine, &run.path).map(|s| &s.motion)
             {
                 let value = |i: usize| match params.get(i) {
-                    Some((_, Value::Float(v))) => *v,
+                    Some((_, ParamValue::Float(v))) => *v,
                     _ => 0.0,
                 };
                 target.set_space_position(Vec2::new(value(*x), y.map_or(0.0, value)));
@@ -209,7 +218,7 @@ impl Animator {
             }
         }
         for (_, value) in params.iter_mut() {
-            if let Value::Trigger(raised) = value {
+            if let ParamValue::Trigger(raised) = value {
                 *raised = false;
             }
         }
@@ -284,7 +293,7 @@ fn leaf<'g>(root: &'g Machine, path: &[(usize, u64)]) -> Option<&'g State> {
 fn find<'g>(
     root: &'g Machine,
     path: &[(usize, u64)],
-    params: &[(String, Value)],
+    params: &[(String, ParamValue)],
     elapsed: f32,
     duration: Option<f32>,
 ) -> Option<(usize, &'g crate::anim_graph::Transition)> {
@@ -310,14 +319,14 @@ fn find<'g>(
     None
 }
 
-fn check(check: Check, params: &[(String, Value)]) -> bool {
+fn check(check: Check, params: &[(String, ParamValue)]) -> bool {
     let value = |i: usize| params.get(i).map(|(_, v)| *v);
     match check {
-        Check::Greater(i, x) => matches!(value(i), Some(Value::Float(v)) if v > x),
-        Check::Less(i, x) => matches!(value(i), Some(Value::Float(v)) if v < x),
-        Check::Is(i) => value(i) == Some(Value::Bool(true)),
-        Check::Not(i) => value(i) == Some(Value::Bool(false)),
-        Check::Trigger(i) => value(i) == Some(Value::Trigger(true)),
+        Check::Greater(i, x) => matches!(value(i), Some(ParamValue::Float(v)) if v > x),
+        Check::Less(i, x) => matches!(value(i), Some(ParamValue::Float(v)) if v < x),
+        Check::Is(i) => value(i) == Some(ParamValue::Bool(true)),
+        Check::Not(i) => value(i) == Some(ParamValue::Bool(false)),
+        Check::Trigger(i) => value(i) == Some(ParamValue::Trigger(true)),
     }
 }
 
@@ -431,7 +440,7 @@ pub(crate) fn drive_animators(
     mut animators: Query<(&mut Animator, &mut AnimationPlayer, Option<&mut Ik>)>,
 ) {
     let _zone = tracing::trace_span!("drive_animators").entered();
-    let step = fixed.step_secs();
+    let step = crate::lod::animation_step(&fixed);
     animators
         .par_iter_mut()
         .for_each(|(mut animator, mut player, mut ik)| {

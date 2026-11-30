@@ -342,12 +342,15 @@ pub(crate) struct SceneRenderer {
     shadow_debug: bool,
     /// Локальные источники кадра и их слои теней.
     lights: LightSelection,
-    line_pipeline: wgpu::RenderPipeline,
+    /// Линии с проверкой глубины и линии поверх всего.
+    line_pipeline: [wgpu::RenderPipeline; 2],
     color_format: wgpu::TextureFormat,
     /// Рисуем в HDR-текстуру (тональная компрессия — отдельным проходом).
     hdr: bool,
     line_buffer: Option<(wgpu::Buffer, u64)>,
     line_count: u32,
+    /// Сколько последних линий рисуются поверх сцены.
+    overlay_count: u32,
     skin: SkinState,
 }
 
@@ -572,6 +575,7 @@ impl SceneRenderer {
             hdr,
             line_buffer: None,
             line_count: 0,
+            overlay_count: 0,
             skin,
         }
     }
@@ -1425,13 +1429,20 @@ impl SceneRenderer {
             false,
             Some(stats),
         );
-        // Отладочные линии — поверх сцены, с проверкой глубины
+        // Отладочные линии: сначала с проверкой глубины, потом последние — поверх всего
         if let Some((buffer, _)) = &self.line_buffer
             && self.line_count > 0
         {
-            pass.set_pipeline(&self.line_pipeline);
+            let split = self.line_count - self.overlay_count.min(self.line_count);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..self.line_count, 0..1);
+            if split > 0 {
+                pass.set_pipeline(&self.line_pipeline[0]);
+                pass.draw(0..split, 0..1);
+            }
+            if split < self.line_count {
+                pass.set_pipeline(&self.line_pipeline[1]);
+                pass.draw(split..self.line_count, 0..1);
+            }
         }
     }
 
@@ -1443,6 +1454,7 @@ impl SceneRenderer {
         snapshot: &FrameSnapshot,
     ) {
         self.line_count = u32::try_from(snapshot.lines.len()).unwrap_or(0);
+        self.overlay_count = snapshot.overlay_lines;
         if snapshot.lines.is_empty() {
             return;
         }
@@ -2305,7 +2317,7 @@ fn gpu_texture(texture: wgpu::Texture, image: &Image) -> GpuTexture {
 
 struct BuiltPipelines {
     pbr: HashMap<PipelineKind, wgpu::RenderPipeline>,
-    lines: wgpu::RenderPipeline,
+    lines: [wgpu::RenderPipeline; 2],
     shadows: HashMap<(bool, bool), wgpu::RenderPipeline>,
     preskin: HashMap<(bool, bool), wgpu::RenderPipeline>,
     shadow_preskin: HashMap<bool, wgpu::RenderPipeline>,
@@ -2352,7 +2364,10 @@ fn build_pipelines(
     let [frame, material, joints, shadow_view] = layouts;
     crate::shaders::checked(device, || BuiltPipelines {
         pbr: create_pipelines(device, [frame, material, joints], color_format, &pbr),
-        lines: create_line_pipeline(device, frame, color_format, &debug),
+        lines: [
+            create_line_pipeline(device, frame, color_format, &debug, false),
+            create_line_pipeline(device, frame, color_format, &debug, true),
+        ],
         shadows: create_shadow_pipelines(device, [shadow_view, material, joints], &shadow),
         preskin: match (preskin_module.as_ref(), read) {
             (Some(module), Some(read)) => {
@@ -2385,7 +2400,7 @@ fn assemble_pipelines(
     layouts: [&wgpu::BindGroupLayout; 3],
 ) -> (
     HashMap<PipelineKind, wgpu::RenderPipeline>,
-    wgpu::RenderPipeline,
+    [wgpu::RenderPipeline; 2],
     ShadowResources,
     SkinState,
 ) {
@@ -2700,6 +2715,7 @@ fn create_line_pipeline(
     frame_layout: &wgpu::BindGroupLayout,
     color_format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
+    overlay: bool,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("debug"),
@@ -2723,11 +2739,16 @@ fn create_line_pipeline(
             topology: wgpu::PrimitiveTopology::LineList,
             ..Default::default()
         },
-        // Глубина проверяется (линии прячутся за объектами), но не записывается
+        // Глубина не записывается. Обычные линии прячутся за объектами, линии поверх
+        // (скелет внутри тела) — нет
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(if overlay {
+                wgpu::CompareFunction::Always
+            } else {
+                wgpu::CompareFunction::LessEqual
+            }),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),

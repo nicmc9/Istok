@@ -1202,6 +1202,7 @@ dependencies = [
  "engine_input",
  "engine_net",
  "engine_render",
+ "engine_scene",
 ]
 
 [[package]]

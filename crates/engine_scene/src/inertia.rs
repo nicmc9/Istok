@@ -253,6 +253,15 @@ impl Inertia {
         }
     }
 
+    /// Доля пройденного перехода, 0..1.
+    pub(crate) fn progress(&self) -> f32 {
+        if self.duration > 0.0 {
+            (self.elapsed / self.duration).min(1.0)
+        } else {
+            1.0
+        }
+    }
+
     /// Время затухания на `dt`. `false` — разница затухла, инерцию можно убрать.
     pub(crate) fn advance(&mut self, dt: f32) -> bool {
         self.elapsed += dt;

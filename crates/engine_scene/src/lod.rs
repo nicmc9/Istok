@@ -27,6 +27,19 @@ pub static ANIM_LOD_DISTANCE: CVar<f32> = CVar::new(
     15.0,
     "До этого расстояния, м, поза каждый шаг; дальше — каждые 2, 4, 8 шагов",
 );
+/// Замедление анимации для отладки (АН-18): множитель шага логики у проигрывателей,
+/// аниматоров и IK. Физика и остальная игра идут как обычно.
+pub static ANIM_TIME_SCALE: CVar<f32> = CVar::new(
+    "anim.time_scale",
+    1.0,
+    "Скорость времени анимации: 0.1 — замедление в 10 раз, 0 — стоп (отладка)",
+);
+
+/// Шаг анимации: шаг логики × `anim.time_scale`.
+pub(crate) fn animation_step(fixed: &FixedTime) -> f32 {
+    fixed.step_secs() * ANIM_TIME_SCALE.get().max(0.0)
+}
+
 pub static ANIM_LOD_BUDGET: CVar<u32> = CVar::new(
     "anim.lod_budget",
     0,

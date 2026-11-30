@@ -121,6 +121,13 @@ impl BoneMask {
     }
 }
 
+/// Вид идущего перехода слоя.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerTransition {
+    Crossfade,
+    Inertialize,
+}
+
 /// Как слой ложится на нижние.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 pub enum LayerBlend {
@@ -606,9 +613,25 @@ impl AnimationLayer {
             .map_or(0.0, |(_, time)| time)
     }
 
+    /// Идущий переход и его доля (0..1) — для отладки (АН-18).
+    pub fn transition(&self) -> Option<(LayerTransition, f32)> {
+        if self.fading.is_some() {
+            let progress = (self.fade_elapsed / self.fade_duration).min(1.0);
+            return Some((LayerTransition::Crossfade, progress));
+        }
+        self.inertia
+            .as_ref()
+            .map(|inertia| (LayerTransition::Inertialize, inertia.progress()))
+    }
+
+    /// Играет ли слой blend space.
+    pub fn is_space(&self) -> bool {
+        self.current_space().is_some()
+    }
+
     /// Длительность текущего движения: клипа или цикла blend space. `None` — клип
     /// ещё грузится или blend space ещё не делал шага.
-    pub(crate) fn motion_duration(&self, clips: &Assets<AnimationClip>) -> Option<f32> {
+    pub fn motion_duration(&self, clips: &Assets<AnimationClip>) -> Option<f32> {
         match self.current.as_ref()? {
             Motion::Clip(playing) => clips.get_loaded(&playing.clip).map(|c| c.duration),
             Motion::Space(space) => (space.cycle > 0.0).then_some(space.cycle),
@@ -809,6 +832,16 @@ impl AnimationPlayer {
         self.layers[0].time()
     }
 
+    /// Сколько слоёв.
+    pub fn layer_count(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// LOD на последнем шаге (АН-16): раз в сколько шагов поза, видим ли камерой.
+    pub fn lod(&self) -> (u8, bool) {
+        (self.lod.interval, self.lod.visible)
+    }
+
     /// Слой `index`; 0 — базовый.
     pub fn layer(&self, index: usize) -> Option<&AnimationLayer> {
         self.layers.get(index)
@@ -908,7 +941,7 @@ pub(crate) fn sample_poses(
     mut players: Query<(&mut AnimationPlayer, Option<&SkeletonBones>)>,
 ) {
     let _zone = tracing::trace_span!("sample_poses").entered();
-    let step = fixed.step_secs();
+    let step = crate::lod::animation_step(&fixed);
     // [Rust] par_iter_mut делит проигрыватели на пачки по потокам пула ECS. Замыкание
     // получает только свой проигрыватель и общие ресурсы на чтение — гонок нет
     players.par_iter_mut().for_each(|(mut player, bones)| {

@@ -374,21 +374,21 @@ fn default_duration() -> f32 {
 // ---------------------------------------------------------------------------
 // Собранный граф: индексы вместо имён
 
-/// Значение параметра.
+/// Значение параметра аниматора.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Value {
+pub enum ParamValue {
     Float(f32),
     Bool(bool),
     Trigger(bool),
 }
 
-impl Value {
+impl ParamValue {
     pub(crate) fn same_kind(self, other: Self) -> bool {
         std::mem::discriminant(&self) == std::mem::discriminant(&other)
     }
 }
 
-impl From<ParamDef> for Value {
+impl From<ParamDef> for ParamValue {
     fn from(def: ParamDef) -> Self {
         match def {
             ParamDef::Float(v) => Self::Float(v),
@@ -401,7 +401,7 @@ impl From<ParamDef> for Value {
 #[derive(Debug, Clone)]
 pub(crate) struct Param {
     pub(crate) name: String,
-    pub(crate) default: Value,
+    pub(crate) default: ParamValue,
 }
 
 /// Граф анимаций, готовый к проигрыванию: имена проверены и заменены индексами.
@@ -719,19 +719,19 @@ impl Compiler<'_, '_> {
         Ok(match condition {
             Condition::Greater(p, v) => Check::Greater(self.float(p)?, *v),
             Condition::Less(p, v) => Check::Less(self.float(p)?, *v),
-            Condition::Is(p) => Check::Is(self.param(p, Value::Bool(false), "флаг")?),
-            Condition::Not(p) => Check::Not(self.param(p, Value::Bool(false), "флаг")?),
+            Condition::Is(p) => Check::Is(self.param(p, ParamValue::Bool(false), "флаг")?),
+            Condition::Not(p) => Check::Not(self.param(p, ParamValue::Bool(false), "флаг")?),
             Condition::Trigger(p) => {
-                Check::Trigger(self.param(p, Value::Trigger(false), "триггер")?)
+                Check::Trigger(self.param(p, ParamValue::Trigger(false), "триггер")?)
             }
         })
     }
 
     fn float(&self, name: &str) -> Result<usize, GraphError> {
-        self.param(name, Value::Float(0.0), "число")
+        self.param(name, ParamValue::Float(0.0), "число")
     }
 
-    fn param(&self, name: &str, kind: Value, kind_name: &str) -> Result<usize, GraphError> {
+    fn param(&self, name: &str, kind: ParamValue, kind_name: &str) -> Result<usize, GraphError> {
         let index = self
             .params
             .iter()

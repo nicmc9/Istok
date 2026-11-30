@@ -17,3 +17,4 @@ engine_net = { workspace = true }
 engine_assets = { workspace = true }
 engine_input = { workspace = true }
 engine_console = { workspace = true }
+engine_scene = { workspace = true }

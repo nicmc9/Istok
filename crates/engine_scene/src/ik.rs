@@ -422,7 +422,7 @@ pub(crate) fn solve_ik(
     globals: Query<&GlobalTransform>,
 ) {
     let _zone = tracing::trace_span!("solve_ik").entered();
-    let dt = fixed.step_secs();
+    let dt = crate::lod::animation_step(&fixed);
     characters.par_iter_mut().for_each(
         |(mut player, mut ik, bones, transform, global, entity_parent)| {
             let Some(skeleton) = skeletons.get_loaded(&bones.skeleton) else {

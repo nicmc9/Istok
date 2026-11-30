@@ -337,6 +337,8 @@ pub(crate) fn extract_frame(
     // Линии живут один кадр: переносим в снимок и очищаем
     snapshot.lines.clear();
     snapshot.lines.append(&mut debug.vertices);
+    snapshot.overlay_lines = u32::try_from(debug.overlay.len()).unwrap_or(0);
+    snapshot.lines.append(&mut debug.overlay);
     frontend.snapshots.publish();
 
     // Удалённые сущности не должны копиться в состоянии интерполяции

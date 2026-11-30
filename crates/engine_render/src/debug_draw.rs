@@ -41,9 +41,24 @@ pub(crate) struct LineVertex {
 #[derive(Resource, Debug, Default)]
 pub struct DebugDraw {
     pub(crate) vertices: Vec<LineVertex>,
+    /// Линии поверх сцены, без проверки глубины.
+    pub(crate) overlay: Vec<LineVertex>,
 }
 
 impl DebugDraw {
+    /// Линия поверх всего: её не закрывают объекты (кости внутри тела, АН-18).
+    pub fn overlay_line(&mut self, from: Vec3, to: Vec3, color: Color) {
+        let color = [color.r, color.g, color.b, color.a];
+        self.overlay.push(LineVertex {
+            position: from.to_array(),
+            color,
+        });
+        self.overlay.push(LineVertex {
+            position: to.to_array(),
+            color,
+        });
+    }
+
     pub fn line(&mut self, from: Vec3, to: Vec3, color: Color) {
         let color = [color.r, color.g, color.b, color.a];
         self.vertices.push(LineVertex {
