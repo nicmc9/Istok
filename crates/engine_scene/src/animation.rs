@@ -14,7 +14,7 @@
 //! При переходе `crossfade` кости смешиваются, а свойства, кадр и события берутся только
 //! у нового клипа.
 
-use engine_assets::formats::{AnimationClip, BoneCurve, BoneSample, Skeleton};
+use engine_assets::formats::{AnimationClip, BoneSample, Channel, Skeleton};
 use engine_assets::{Assets, Handle};
 use engine_core::FixedTime;
 use engine_ecs::prelude::*;
@@ -1248,10 +1248,10 @@ fn references_of(
             let rest = bone
                 .and_then(|b| skeleton.rest_pose().get(usize::from(b)).copied())
                 .unwrap_or_default();
-            let from_rest = match track.curve {
-                BoneCurve::Translation(_) => BoneSample::Translation(rest.translation),
-                BoneCurve::Rotation(_) => BoneSample::Rotation(rest.rotation),
-                BoneCurve::Scale(_) => BoneSample::Scale(rest.scale),
+            let from_rest = match track.curve.channel() {
+                Channel::Translation => BoneSample::Translation(rest.translation),
+                Channel::Rotation => BoneSample::Rotation(rest.rotation),
+                Channel::Scale => BoneSample::Scale(rest.scale),
             };
             match reference {
                 AdditiveReference::FirstFrame => track.sample(0.0).unwrap_or(from_rest),

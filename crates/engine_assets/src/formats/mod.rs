@@ -1,6 +1,7 @@
 //! Встроенные форматы.
 
 mod animation;
+mod compress;
 mod gltf;
 mod image;
 mod ktx2;
@@ -11,6 +12,7 @@ pub use self::animation::{
     Animatable, AnimationClip, BoneCurve, BoneSample, BoneTrack, ClipEvent, Curve, Interpolation,
     Keys, MorphTrack, PropertyTrack, SpriteFrame, SpriteTrack, Value,
 };
+pub use self::compress::{Channel, PackedCurve, compress, skeleton_height};
 pub use self::gltf::{
     AlphaMode, Gltf, GltfLoader, Material, Mesh, MorphTarget, Node, Primitive, Skin,
 };

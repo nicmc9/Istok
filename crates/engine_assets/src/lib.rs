@@ -129,6 +129,22 @@ pub static ASSETS_WATCH: CVar<bool> = CVar::new(
 )
 .with_flags(CVarFlags::STARTUP);
 
+/// Допуск сжатия клипов glTF (АН-17): ошибка позиции кости — доля роста скелета.
+pub static ASSETS_CLIP_ERROR: CVar<f32> = CVar::new(
+    "assets.clip_error",
+    0.001,
+    "Сжатие клипов glTF: допустимая ошибка позиции кости, доля роста скелета (0 — без сжатия)",
+)
+.with_flags(CVarFlags::STARTUP);
+
+/// Упаковать значения клипов (АН-17): память вдвое меньше, выборка дороже.
+pub static ASSETS_CLIP_QUANTIZE: CVar<bool> = CVar::new(
+    "assets.clip_quantize",
+    false,
+    "Упаковать ключи клипов glTF в 48 бит: память вдвое меньше, выборка в полтора раза дороже",
+)
+.with_flags(CVarFlags::STARTUP);
+
 pub static ASSETS_STRICT: CVar<bool> = CVar::new(
     "assets.strict",
     false,
@@ -166,6 +182,8 @@ impl Plugin for AssetPlugin {
         );
         app.register_cvar(&ASSETS_ROOT)
             .register_cvar(&ASSETS_STRICT)
+            .register_cvar(&ASSETS_CLIP_ERROR)
+            .register_cvar(&ASSETS_CLIP_QUANTIZE)
             .register_cvar(&ASSETS_WATCH)
             .register_cvar(&ASSETS_ENGINE_DIR)
             .register_cvar(&ASSETS_BUDGET_IMAGE_MB)

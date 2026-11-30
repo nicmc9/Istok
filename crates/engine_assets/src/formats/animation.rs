@@ -161,7 +161,7 @@ impl<T: Animatable> Keys<T> {
 
 /// Индекс ключа слева, доля пути до следующего (0..1) и длина интервала.
 /// `cursor` — индекс прошлого раза; обновляется.
-fn locate(times: &[f32], time: f32, cursor: &mut usize) -> Option<(usize, f32, f32)> {
+pub(crate) fn locate(times: &[f32], time: f32, cursor: &mut usize) -> Option<(usize, f32, f32)> {
     /// Сколько ключей пройти вперёд, прежде чем перейти на двоичный поиск.
     const SCAN: usize = 4;
     let last = times.len().checked_sub(1)?;
@@ -213,6 +213,30 @@ pub enum BoneCurve {
     Translation(Keys<Vec3>),
     Rotation(Keys<Quat>),
     Scale(Keys<Vec3>),
+    /// Сжатая (АН-17): лишние ключи удалены, значения квантованы.
+    Packed(super::compress::PackedCurve),
+}
+
+impl BoneCurve {
+    /// Что двигает дорожка — у сжатой тоже.
+    pub fn channel(&self) -> super::compress::Channel {
+        use super::compress::Channel;
+        match self {
+            Self::Translation(_) => Channel::Translation,
+            Self::Rotation(_) => Channel::Rotation,
+            Self::Scale(_) => Channel::Scale,
+            Self::Packed(packed) => packed.channel,
+        }
+    }
+
+    /// Ключей в дорожке.
+    pub fn key_count(&self) -> usize {
+        match self {
+            Self::Translation(keys) | Self::Scale(keys) => keys.times.len(),
+            Self::Rotation(keys) => keys.times.len(),
+            Self::Packed(packed) => packed.key_count(),
+        }
+    }
 }
 
 /// Значение дорожки кости в момент времени.
@@ -252,6 +276,7 @@ impl BoneTrack {
             BoneCurve::Scale(keys) => {
                 BoneSample::Scale(keys.sample_with(time, cursor, Vec3::lerp)?)
             }
+            BoneCurve::Packed(packed) => packed.sample_with(time, cursor)?,
         })
     }
 
@@ -259,6 +284,7 @@ impl BoneTrack {
         match &self.curve {
             BoneCurve::Translation(keys) | BoneCurve::Scale(keys) => keys.duration(),
             BoneCurve::Rotation(keys) => keys.duration(),
+            BoneCurve::Packed(packed) => packed.duration(),
         }
     }
 
@@ -266,6 +292,7 @@ impl BoneTrack {
         let keys = match &self.curve {
             BoneCurve::Translation(keys) | BoneCurve::Scale(keys) => keys.bytes(),
             BoneCurve::Rotation(keys) => keys.bytes(),
+            BoneCurve::Packed(packed) => packed.bytes(),
         };
         keys + self.bone.len() as u64
     }

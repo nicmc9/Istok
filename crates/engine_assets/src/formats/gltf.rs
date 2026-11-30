@@ -337,8 +337,21 @@ async fn load_gltf(bytes: &[u8], ctx: &mut LoadContext) -> Result<Gltf, AssetErr
         .collect();
     let meshes = read_meshes(&document, &buffers, ctx)?;
     let nodes = read_nodes(&document);
-    let animations = read_animations(&document, &buffers);
+    let mut animations = read_animations(&document, &buffers);
     let (skeleton, bone_nodes) = read_skeleton(&document, &nodes, &animations);
+    // Сжатие клипов по скелету файла (АН-17): допуск — доля его роста
+    let error = crate::ASSETS_CLIP_ERROR.get();
+    if let Some(skeleton) = skeleton.as_ref().filter(|_| error > 0.0) {
+        let max_error = error * super::compress::skeleton_height(skeleton);
+        for clip in &mut animations {
+            *clip = super::compress::compress(
+                clip,
+                skeleton,
+                max_error,
+                crate::ASSETS_CLIP_QUANTIZE.get(),
+            );
+        }
+    }
 
     Ok(Gltf {
         meshes,

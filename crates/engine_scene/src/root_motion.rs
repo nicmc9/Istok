@@ -11,7 +11,7 @@
 //! и наклоны остаются в позе. Вертикаль — ось Y сущности, переведённая в пространство
 //! родителя корня (у glTF из Blender корень часто лежит под узлом с поворотом Z-up → Y-up).
 
-use engine_assets::formats::{BoneCurve, BoneSample, BoneTrack};
+use engine_assets::formats::{BoneSample, BoneTrack, Channel};
 use engine_ecs::prelude::*;
 use engine_math::{Mat3, Quat, Vec3};
 
@@ -202,9 +202,7 @@ pub(crate) fn turn_track<'c>(
     tracks
         .iter()
         .zip(bones)
-        .find(|(t, b)| {
-            b.map(usize::from) == Some(bone) && matches!(t.curve, BoneCurve::Rotation(_))
-        })
+        .find(|(t, b)| b.map(usize::from) == Some(bone) && t.curve.channel() == Channel::Rotation)
         .map(|(t, _)| t)
 }
 
