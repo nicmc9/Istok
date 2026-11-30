@@ -428,7 +428,8 @@ pub(crate) fn solve_ik(
             let Some(skeleton) = skeletons.get_loaded(&bones.skeleton) else {
                 return;
             };
-            if player.pose.driven.len() != skeleton.len() {
+            // Позу на этом шаге не считали (LOD): поправка легла бы второй раз
+            if player.pose.driven.len() != skeleton.len() || !player.lod.posed() {
                 return;
             }
             // Мир сущности сейчас (после root motion) и мир родителей корневых костей

@@ -747,6 +747,8 @@ pub struct AnimationPlayer {
     layer_poses: Vec<Pose>,
     /// Root motion (АН-12): движение корня из базового слоя → движение сущности.
     pub(crate) root: Option<RootState>,
+    /// LOD (АН-16): считать ли позу на этом шаге.
+    pub(crate) lod: crate::lod::Lod,
     pub speed: f32,
     pub paused: bool,
 }
@@ -759,6 +761,7 @@ impl Default for AnimationPlayer {
             pose: Pose::default(),
             layer_poses: Vec::new(),
             root: None,
+            lod: crate::lod::Lod::default(),
             speed: 1.0,
             paused: false,
         }
@@ -910,7 +913,32 @@ pub(crate) fn sample_poses(
     // получает только свой проигрыватель и общие ресурсы на чтение — гонок нет
     players.par_iter_mut().for_each(|(mut player, bones)| {
         let skeleton = bones.and_then(|b| skeletons.get_loaded(&b.skeleton));
-        player.advance(step, &clips, skeleton);
+        let lod = player.lod;
+        let player = &mut *player;
+        if skeleton.is_none() || lod.due {
+            // Поза — за весь накопленный отрезок: время, события и root motion не теряются
+            player.advance(lod.pending + step, &clips, skeleton);
+            player.lod.pending = 0.0;
+            player.lod.done = if skeleton.is_some() {
+                crate::lod::Done::Pose
+            } else {
+                crate::lod::Done::Time
+            };
+        } else if !lod.visible {
+            // Кости никто не видит: идёт только время (события, свойства, кадр спрайта)
+            player.advance(lod.pending + step, &clips, None);
+            player.lod.pending = 0.0;
+            player.lod.done = crate::lod::Done::Time;
+        } else {
+            // Далёкий: время копится до шага с позой
+            player.lod.pending += step;
+            player.lod.done = crate::lod::Done::Waiting;
+        }
+        if !player.lod.posed()
+            && let Some(root) = player.root.as_mut()
+        {
+            root.delta = (Vec3::ZERO, engine_math::Quat::IDENTITY);
+        }
     });
 }
 
@@ -950,6 +978,10 @@ pub(crate) fn write_poses(
             let Ok(player) = players.get(bone.player) else {
                 return;
             };
+            // Позу не считали (LOD) — кости остаются как были
+            if !player.lod.posed() {
+                return;
+            }
             let pose = &player.pose;
             let index = usize::from(bone.index);
             if pose.driven.get(index).copied().unwrap_or(false) {
@@ -973,7 +1005,7 @@ pub(crate) fn send_anim_events(
     players: Query<(Entity, &AnimationPlayer)>,
     mut events: MessageWriter<AnimEvent>,
 ) {
-    for (entity, player) in &players {
+    for (entity, player) in players.iter().filter(|(_, p)| p.lod.advanced()) {
         for layer in player.layers.iter().filter(|l| l.weight > 0.0) {
             if let Some((clip, step)) = &layer.step
                 && let Some(clip) = clips.get_loaded(clip)
@@ -2002,6 +2034,125 @@ mod tests {
             seen.windows(2).any(|w| w[0] != w[1]),
             "веса меняются: {seen:?}"
         );
+    }
+
+    /// Камера в начале координат смотрит вдоль −Z; персонаж с клипом «arm» в точке `at`.
+    /// Возвращает проигрыватель и кость.
+    fn lod_scene(app: &mut App, at: Vec3, clip: &Handle<AnimationClip>) -> (Entity, Entity) {
+        if app.world().get_resource::<Clock>().is_none() {
+            app.world_mut()
+                .spawn((crate::Camera::default(), Transform::default()));
+        }
+        let arm = spawn(app, &["arm"], "arm", clip);
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, (With<AnimationPlayer>, Without<Transform>)>()
+            .iter(world)
+            .next()
+            .unwrap();
+        world
+            .entity_mut(player)
+            .insert(Transform::from_translation(at));
+        (player, arm)
+    }
+
+    /// Клип 4 с: кость «arm» по X от 0 до 40 — значение X равно времени × 10.
+    fn slow_arm(app: &mut App) -> Handle<AnimationClip> {
+        add_clip(
+            app,
+            AnimationClip::new("slow")
+                .with_bone(BoneTrack {
+                    bone: "arm".to_owned(),
+                    curve: BoneCurve::Translation(Keys::linear(
+                        vec![0.0, 4.0],
+                        vec![Vec3::ZERO, Vec3::X * 40.0],
+                    )),
+                })
+                .with_event(1.0, "tick"),
+        )
+    }
+
+    /// Далёкий видимый персонаж: поза раз в 8 шагов, и тогда — ровно по клипу на всё время.
+    #[test]
+    fn far_character_poses_every_eighth_step_without_losing_time() {
+        let mut app = app();
+        let clip = slow_arm(&mut app);
+        let (player, arm) = lod_scene(&mut app, Vec3::new(0.0, 0.0, -100.0), &clip);
+        // Шаг 0.5 с — но клип длиннее 8 шагов не нужен: смотрим 8 шагов подряд
+        run_steps(&mut app, 1);
+        let x = |app: &App| app.world().get::<Transform>(arm).unwrap().translation.x;
+        let mut changes = 0;
+        let mut last = x(&app);
+        for _ in 0..7 {
+            run_steps(&mut app, 1);
+            let lod = app.world().get::<AnimationPlayer>(player).unwrap().lod;
+            assert_eq!(lod.interval, 8);
+            if (x(&app) - last).abs() > 1e-6 {
+                changes += 1;
+                let time = app.world().get::<AnimationPlayer>(player).unwrap().time();
+                assert!(
+                    (x(&app) - time * 10.0).abs() < 1e-3,
+                    "поза по клипу на {time} с: {}",
+                    x(&app)
+                );
+                last = x(&app);
+            }
+        }
+        assert_eq!(changes, 1, "за 8 шагов — одна поза");
+    }
+
+    /// Персонаж за спиной камеры: кости стоят, время и события идут как без LOD.
+    #[test]
+    fn hidden_character_only_advances_time() {
+        let mut app = app();
+        let clip = slow_arm(&mut app);
+        let (player, arm) = lod_scene(&mut app, Vec3::new(0.0, 0.0, 30.0), &clip);
+        let mut cursor = app
+            .world()
+            .resource::<bevy_ecs::message::Messages<AnimEvent>>()
+            .get_cursor();
+        run_steps(&mut app, 1);
+        let start = app.world().get::<Transform>(arm).unwrap().translation;
+        let mut ticks = 0;
+        for _ in 0..6 {
+            run_steps(&mut app, 1);
+            let messages = app
+                .world()
+                .resource::<bevy_ecs::message::Messages<AnimEvent>>();
+            ticks += cursor.read(messages).count();
+        }
+        let player_state = app.world().get::<AnimationPlayer>(player).unwrap();
+        assert!(!player_state.lod.visible);
+        assert_eq!(
+            app.world().get::<Transform>(arm).unwrap().translation,
+            start,
+            "кости не трогали"
+        );
+        assert!(
+            (player_state.time() - 3.5).abs() < 1e-4,
+            "время шло: {}",
+            player_state.time()
+        );
+        assert_eq!(ticks, 1, "событие в 1.0 с — один раз");
+    }
+
+    /// Бюджет поз на шаг: из трёх ближних за шаг считается один.
+    #[test]
+    fn budget_limits_poses_per_step() {
+        let mut app = app();
+        let clip = slow_arm(&mut app);
+        let players: Vec<Entity> = [-5.0, -6.0, -7.0]
+            .into_iter()
+            .map(|z| lod_scene(&mut app, Vec3::new(0.0, 0.0, z), &clip).0)
+            .collect();
+        crate::lod::ANIM_LOD_BUDGET.set(1);
+        run_steps(&mut app, 3);
+        let posed: Vec<bool> = players
+            .iter()
+            .map(|&p| app.world().get::<AnimationPlayer>(p).unwrap().lod.posed())
+            .collect();
+        crate::lod::ANIM_LOD_BUDGET.reset();
+        assert_eq!(posed, [true, false, false], "считается ближний");
     }
 
     /// Развёрнутая лиса: приложение, корень, кости, клипы (Survey, Walk, Run), скелет.

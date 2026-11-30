@@ -20,6 +20,7 @@ mod fx;
 mod gltf_scene;
 mod ik;
 mod inertia;
+mod lod;
 mod pose;
 mod propagate;
 mod property;
@@ -47,6 +48,7 @@ pub use components::{
 pub use fx::{Decal, Particle, ParticleCloud, ParticleEmitter};
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
 pub use ik::{Ground, Ik, IkGoal, IkKind, Probe};
+pub use lod::{ANIM_LOD, ANIM_LOD_BUDGET, ANIM_LOD_DISTANCE};
 pub use propagate::{is_visible, propagate_transforms};
 pub use retarget::{HumanBone, Humanoid, RetargetError, retarget};
 pub use root_motion::RootMotion;
@@ -73,6 +75,9 @@ impl Plugin for ScenePlugin {
             .register_type::<Name>()
             .register_type::<fx::ParticleEmitter>()
             .register_type::<fx::Decal>();
+        app.register_cvar(&lod::ANIM_LOD)
+            .register_cvar(&lod::ANIM_LOD_DISTANCE)
+            .register_cvar(&lod::ANIM_LOD_BUDGET);
         app.init_resource::<AmbientLight>()
             .register_loader(anim_graph::AnimGraphLoader)
             .add_systems(
@@ -89,6 +94,7 @@ impl Plugin for ScenePlugin {
                     animation::link_bones,
                     animator::drive_animators,
                     root_motion::prepare_root_motion,
+                    lod::plan_lod,
                     animation::sample_poses,
                     root_motion::apply_root_motion,
                     ik::solve_ik,

@@ -320,5 +320,31 @@ fn attach_ik(app: &mut App) {
     app.world_mut().run_schedule(Stage::FixedUpdate);
 }
 
-criterion_group!(benches, sampling, steps);
+/// АН-16: тысяча орков в ряд (шаг 3 м) и камера в начале ряда, смотрит вдоль него. Ближние
+/// считают позу каждый шаг, дальние — раз в 2, 4, 8 шагов. Сравнивать с `animate/1000`.
+fn lod(c: &mut Criterion) {
+    let mut app = orcs(1000);
+    app.world_mut().spawn((
+        engine_scene::Camera::default(),
+        Transform::from_xyz(-5.0, 3.0, 0.0).looking_at(Vec3::new(10.0, 1.0, 0.0), Vec3::Y),
+    ));
+    // Мировые матрицы камеры и орков
+    app.world_mut().run_schedule(Stage::PostUpdate);
+    let mut group = c.benchmark_group("анимация орков (69 костей)");
+    group.bench_function(
+        "animate + LOD, камера в начале ряда/1000",
+        |b| {
+            b.iter(|| app.world_mut().run_schedule(Stage::FixedUpdate));
+        },
+    );
+    group.bench_function("animate + трансформы + LOD/1000", |b| {
+        b.iter(|| {
+            app.world_mut().run_schedule(Stage::FixedUpdate);
+            app.world_mut().run_schedule(Stage::PostUpdate);
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, sampling, steps, lod);
 criterion_main!(benches);
