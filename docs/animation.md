@@ -90,13 +90,17 @@ commands.spawn((
     Animator::new(server.load("anim/fox.animgraph.ron")), // проигрыватель добавится сам
 ));
 
-fn control(mut q: Query<(&mut Animator, &Character)>) {
+fn control(actions: Res<Actions>, mut q: Query<(&mut Animator, &Character)>) {
     for (mut anim, character) in &mut q {
         anim.set_float("speed", character.speed);
-        if character.wants_to_look { anim.trigger("look"); }
+        if actions.pressed("look") { anim.trigger("look"); }
     }
 }
 ```
+
+Ввод — через действия (`Actions`): одно имя у клавиши L и у экранной кнопки «Огляд» на телефоне;
+`actions.axis("move")` — WASD, стрелки и экранный стик. Привязки и экранное управление лисы —
+`bind_actions` и `spawn_touch_controls` в `character.rs`.
 
 **Чтобы ноги не скользили,** точки blend space должны стоять на скоростях, с которыми лапы идут в
 самих клипах, а параметр — быть настоящей скоростью персонажа в единицах скелета. Скорость клипа

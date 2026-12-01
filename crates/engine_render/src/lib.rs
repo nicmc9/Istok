@@ -34,6 +34,7 @@ mod skin;
 mod snapshot;
 mod sprites;
 mod text;
+mod touch;
 mod ui;
 mod upload;
 

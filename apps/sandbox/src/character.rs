@@ -1,7 +1,7 @@
 //! Сцена `character` (АН-19): персонаж, собранный по шагам `docs/animation.md`.
 //!
 //! Лиса ходит клавишами: WASD или стрелки — идти (относительно камеры), Shift — бежать,
-//! L — оглядеться. Граф `anim/fox_character.animgraph.ron` выбирает стойку, шаг или бег
+//! L — оглядеться; на телефоне — экранный стик и кнопки (действия `move`, `run`, `look`). Граф `anim/fox_character.animgraph.ron` выбирает стойку, шаг или бег
 //! по скорости; лапы встают на ступени (IK по лучам физики); со звуком слышны шаги.
 //!
 //! Тело лисы — капсула с контроллером персонажа (Б-18): лестница, пологий склон (крутой —
@@ -10,7 +10,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use engine::math::{Quat, Vec3};
+use engine::math::{Quat, Vec2, Vec3};
 use engine::physics::{CharacterController, CharacterState, Joint, PhysicsSystems};
 use engine::prelude::*;
 use engine::scene::{AnimGraph, AnimationPlayer, AnimationSystems, Animator};
@@ -59,6 +59,7 @@ pub fn spawn(commands: &mut Commands, server: &AssetServer) {
         Animator::new(server.load::<AnimGraph>(GRAPH)),
         ik,
     ));
+    spawn_touch_controls(commands);
 }
 
 /// Полоса препятствий: лестница перед лисой (три ступени по 8 см и площадка), справа
@@ -205,37 +206,64 @@ pub fn attach_body(
     }
 }
 
-/// Шаг 6 руководства: ввод → желание персонажа. Направление — относительно камеры.
+/// Действия лисы: клавиатура и экранное управление (Б-04) питают одни и те же имена.
+pub fn bind_actions(mut actions: ResMut<Actions>) {
+    actions
+        .bind("move", Binding::wasd())
+        .bind("move", Binding::arrows())
+        .bind("run", Key::ShiftLeft)
+        .bind("run", Key::ShiftRight)
+        .bind("look", Key::L);
+}
+
+/// Экранное управление лисой: стик слева, «бег» и «оглядеться» справа. Видно на телефонах
+/// (или с `--cvar input.touch_controls=on`).
+pub fn spawn_touch_controls(commands: &mut Commands) {
+    commands.spawn(TouchStick::new(
+        "move",
+        Corner::BottomLeft,
+        Vec2::new(110.0, 110.0),
+        64.0,
+    ));
+    commands.spawn(TouchButton::new(
+        "run",
+        Corner::BottomRight,
+        Vec2::new(90.0, 100.0),
+        42.0,
+        "Бег",
+    ));
+    commands.spawn(TouchButton::new(
+        "look",
+        Corner::BottomRight,
+        Vec2::new(90.0, 210.0),
+        36.0,
+        "Огляд",
+    ));
+}
+
+/// Шаг 6 руководства: действия → желание персонажа. Направление — относительно камеры.
 pub fn read_input(
-    input: Res<Input>,
+    actions: Res<Actions>,
     ui: Res<Ui>,
     cameras: Query<&OrbitCamera>,
     mut characters: Query<(&mut Character, &mut Animator)>,
 ) {
+    // Фокус в консоли или окне — клавиши для текста, не для лисы
     let free = !ui.wants_keyboard();
-    let held = |keys: [Key; 2]| free && keys.iter().any(|&k| input.key_down(k));
+    let stick = if free {
+        actions.axis("move")
+    } else {
+        Vec2::ZERO
+    };
     let yaw = cameras.iter().next().map_or(0.0, |c| c.yaw);
     let turn = Quat::from_rotation_y(yaw);
     let (forward, right) = (turn * -Vec3::Z, turn * Vec3::X);
-    let mut wish = Vec3::ZERO;
-    if held([Key::W, Key::Up]) {
-        wish += forward;
-    }
-    if held([Key::S, Key::Down]) {
-        wish -= forward;
-    }
-    if held([Key::D, Key::Right]) {
-        wish += right;
-    }
-    if held([Key::A, Key::Left]) {
-        wish -= right;
-    }
+    let wish = (right * stick.x + forward * stick.y).normalize_or_zero();
     for (mut character, mut animator) in &mut characters {
-        (character.wish, character.run) = character.scripted.unwrap_or((
-            wish.normalize_or_zero(),
-            held([Key::ShiftLeft, Key::ShiftRight]),
-        ));
-        if free && input.key_pressed(Key::L) {
+        (character.wish, character.run) = character
+            .scripted
+            .unwrap_or((wish, free && actions.down("run")));
+        if free && actions.pressed("look") {
             animator.trigger("look");
         }
     }
@@ -318,6 +346,7 @@ pub fn add_systems(app: &mut App) {
             follow_camera.after(PhysicsSystems),
         ),
     )
+    .add_systems(Stage::Startup, bind_actions)
     .add_systems(Stage::Update, attach_body);
 }
 

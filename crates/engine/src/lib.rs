@@ -64,7 +64,9 @@ pub mod prelude {
     };
     pub use engine_debug::DebugPlugin;
     pub use engine_ecs::prelude::*;
-    pub use engine_input::{Input, InputPlugin, Key, MouseButton};
+    pub use engine_input::{
+        Actions, Binding, Corner, Input, InputPlugin, Key, MouseButton, TouchButton, TouchStick,
+    };
     pub use engine_math::*;
     pub use engine_net::{NetPlugin, NetStats};
     pub use engine_render::{ClearColor, Color, DebugDraw, RenderPlugin, RenderStats, Ui};

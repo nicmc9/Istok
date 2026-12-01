@@ -1311,6 +1311,7 @@ dependencies = [
  "engine_assets",
  "engine_core",
  "engine_ecs",
+ "engine_input",
  "engine_math",
  "engine_net",
  "engine_platform",

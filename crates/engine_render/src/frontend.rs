@@ -323,6 +323,8 @@ impl Plugin for RenderPlugin {
             .init_resource::<crate::DebugDraw>()
             .init_resource::<crate::Ui>()
             .add_systems(Stage::PreUpdate, crate::ui::ui_begin)
+            // Экранные стик и кнопки (Б-04) — слоем egui поверх кадра
+            .add_systems(Stage::Update, crate::touch::draw_touch_controls)
             .add_systems(Stage::PostUpdate, crate::debug_draw::builtin_debug_draw)
             .add_systems(Stage::First, (receive_render_events, update_stats).chain())
             .add_systems(Stage::Startup, load_engine_shaders)
