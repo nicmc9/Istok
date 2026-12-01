@@ -7,6 +7,8 @@
 // Без `pub` модуль виден только внутри крейта.
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod android_insets;
 mod app;
 mod args;
 mod config;

@@ -26,7 +26,10 @@ tracing-subscriber = { workspace = true }
 
 # [Rust] Зависимости только для конкретной платформы — аналог if(ANDROID) в CMake.
 [target.'cfg(target_os = "android")'.dependencies]
-winit = { workspace = true, features = ["android-native-activity"] }
+winit = { workspace = true, features = ["android-game-activity"] }
+# Не используется напрямую: закрепляет версию, к которой привязан AAR GameActivity (Б-14)
+android-activity = { workspace = true }
+jni = { workspace = true }
 tracing-logcat = { workspace = true }
 
 # Только реальное устройство: в симуляторе логи идут в терминал через stderr

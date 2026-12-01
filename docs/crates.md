@@ -9,7 +9,8 @@
 | Крейт | Что делает | Аналог в C++ | Почему |
 |-------|-----------|--------------|--------|
 | `winit` 0.30 | Окна, цикл событий ОС, ввод, жизненный цикл на всех наших платформах | SDL2 (только окно и события), GLFW | Стандарт де-факто в Rust; на нём работают `wgpu`, Bevy. Ветка 0.31 пока в beta |
-| `android-activity` (через `winit`) | Связь с Activity на Android: загрузка `.so`, вызов `android_main`, события жизненного цикла | `android_native_app_glue` из NDK | Подключается фичей `android-native-activity` у `winit` |
+| `android-activity` `=0.6.1` (через `winit`) | Связь с Activity на Android: загрузка `.so`, вызов `android_main`, события жизненного цикла, экранная клавиатура | `android_native_app_glue` / GameActivity C++ glue из AGDK | Фича `android-game-activity` у `winit` (Б-14). Версия точная: к ней привязан AAR `androidx.games:games-activity` 4.4.0 в Gradle-проекте, патч-релиз крейта может его сменить |
+| `jni` 0.22 | Вызовы Java из Rust | JNI из NDK (`JNIEnv`) | Та же версия, что у `android-activity`. Отступы системных панелей и выреза (`android_insets.rs`) — `android-activity` 0.6 их не отдаёт |
 
 | `raw-window-handle` 0.6 | Общий интерфейс «дай native-хэндл окна» (HWND, NSView, ANativeWindow, canvas) | `void*` + enum типа окна | Через него `wgpu` создаёт surface, не зная про `winit` |
 | `web-time` 1.1 | `Instant`/`Duration`, работающие в браузере | — | `std::time::Instant` в wasm паникует. На native это просто `std::time` |

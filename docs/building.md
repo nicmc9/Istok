@@ -12,8 +12,28 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked        # Web (верс
 ```
 
 Linux: `sudo apt install libasound2-dev pkg-config` (звук через ALSA).
-Android: Android SDK (build-tools, platform 34) и NDK. По умолчанию ищутся в `~/Library/Android/sdk`,
-иначе задайте `ANDROID_HOME` / `ANDROID_NDK_HOME`. iOS: Xcode.
+Android: Android SDK (platform 36; build-tools AGP докачает сам), NDK и JDK 17+. SDK ищется в
+`~/Library/Android/sdk`, иначе задайте `ANDROID_HOME` / `ANDROID_NDK_HOME`. Gradle ставить не нужно:
+в репозитории wrapper (`platforms/android/gradlew`), он скачает Gradle сам. iOS: Xcode.
+
+### Android: Gradle-проект
+
+`platforms/android` — Gradle-проект (AGP, Java, GameActivity). Rust в нём собирает `cargo ndk` из
+задачи Gradle `cargoNdk<Вариант>` (`app/build.gradle.kts`), ассеты — папка `assets` корня репозитория.
+`build.sh` — обёртка над `./gradlew`:
+
+```sh
+./platforms/android/build.sh                # debug APK: app/build/outputs/apk/debug/
+./platforms/android/build.sh --run          # собрать, поставить, запустить
+./platforms/android/build.sh --release      # release APK и AAB (Google Play): outputs/bundle/release/
+```
+
+Подпись релиза — переменные окружения `ISTOK_KEYSTORE`, `ISTOK_KEYSTORE_PASSWORD`, `ISTOK_KEY_ALIAS`,
+`ISTOK_KEY_PASSWORD`; без них release не подписан. Java/Kotlin-код и SDK (покупки, реклама) — в
+`app/src/main/java` и `dependencies` в `app/build.gradle.kts`. **Версия AAR `games-activity` привязана
+к крейту `android-activity`** (сейчас `=0.6.1` → 4.4.0, его README): обновлять вместе, иначе
+приложение падает при запуске. Отступы системных панелей (приложение рисуется от края до края,
+`targetSdk` 36) движок читает через JNI — `engine_platform/src/android_insets.rs`.
 
 ## Платформы
 
@@ -123,11 +143,16 @@ cargo run -p sandbox -- --cvar render.screenshot=shot.png --cvar render.screensh
 приложения (важнее встроенного `sandbox.toml`). Android, отладочная сборка:
 
 ```sh
-adb shell run-as com.istok.sandbox sh -c 'echo render.backend = \"gl\" > files/engine.toml'
+printf 'render.backend = "gl"\n' > engine.toml && adb push engine.toml /data/local/tmp/
+adb shell run-as com.istok.sandbox cp /data/local/tmp/engine.toml files/engine.toml
 ```
 
-**Эмулятор Android:** на Vulkan эмулятора (SwiftShader через gfxstream) создание PBR-пайплайна
-зависает. Используйте `render.backend = "gl"`. На реальных устройствах Vulkan не проверен.
+(Каталог `files` появляется после первого запуска.)
+
+**Эмулятор Android:** запускайте с Vulkan на GPU компьютера:
+`emulator -avd <имя> -gpu host -feature Vulkan`. Программный Vulkan эмулятора (SwiftShader) зависает
+при создании PBR-пайплайна, а GL эмулятора — только GLES 3.0, движку нужен 3.2 (D3): контекст не
+создаётся (`no ES 3.2 support`). На реальных устройствах Vulkan не проверен (У-02).
 
 ### Профилирование
 
@@ -181,7 +206,7 @@ Cargo.toml            workspace: список крейтов, версии за�
 rust-toolchain.toml   версия Rust и платформы
 crates/               крейты движка (engine — фасад, engine_* — подсистемы)
 apps/sandbox/         тестовое приложение
-platforms/            обвязка под платформы: манифест Android, Info.plist iOS, страница Web
+platforms/            обвязка под платформы: Gradle-проект Android, Info.plist iOS, страница Web
 docs/                 документация
 .github/workflows/    CI
 ```

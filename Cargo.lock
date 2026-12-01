@@ -108,6 +108,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -1280,7 +1281,9 @@ dependencies = [
 name = "engine_platform"
 version = "0.1.0"
 dependencies = [
+ "android-activity",
  "console_error_panic_hook",
+ "jni",
  "js-sys",
  "log",
  "raw-window-handle",

@@ -115,22 +115,32 @@ fn platform_safe_area(window: &Window) -> SafeArea {
     )
 }
 
-/// Android: прямоугольник содержимого без системных панелей, в пикселях окна.
+/// Android: большее из двух — прямоугольник содержимого (`content_rect`) и отступы системных
+/// панелей и выреза (JNI, `android_insets`). У `GameActivity` с `targetSdk` 35+ кадр идёт от края
+/// до края и `content_rect` — весь экран, отступы знает только Java.
 #[cfg(target_os = "android")]
 fn platform_safe_area(window: &Window) -> SafeArea {
     use winit::platform::android::WindowExtAndroid;
     let rect = window.content_rect();
     let size = window.inner_size();
-    // До первого сообщения от ОС прямоугольник пустой — отступов не знаем
-    if rect.right <= rect.left || rect.bottom <= rect.top {
-        return SafeArea::default();
+    // До первого сообщения от ОС прямоугольник пустой — его отступов не знаем
+    let content = if rect.right <= rect.left || rect.bottom <= rect.top {
+        SafeArea::default()
+    } else {
+        let width = u32::try_from(rect.right - rect.left).unwrap_or(0);
+        let height = u32::try_from(rect.bottom - rect.top).unwrap_or(0);
+        SafeArea::between(
+            (0, 0, size.width, size.height),
+            (rect.left, rect.top, width, height),
+        )
+    };
+    let [left, top, right, bottom] = crate::android_insets::system_insets();
+    SafeArea {
+        left: content.left.max(left),
+        top: content.top.max(top),
+        right: content.right.max(right),
+        bottom: content.bottom.max(bottom),
     }
-    let width = u32::try_from(rect.right - rect.left).unwrap_or(0);
-    let height = u32::try_from(rect.bottom - rect.top).unwrap_or(0);
-    SafeArea::between(
-        (0, 0, size.width, size.height),
-        (rect.left, rect.top, width, height),
-    )
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

@@ -1,6 +1,10 @@
 /target
 **/target
 /platforms/android/build
+/platforms/android/app/build
+/platforms/android/.gradle
+/platforms/android/.kotlin
+/platforms/android/local.properties
 /platforms/ios/build
 /platforms/web/pkg
 /platforms/web/assets

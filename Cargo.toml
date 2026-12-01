@@ -37,6 +37,11 @@ engine_serialize = { path = "crates/engine_serialize" }
 
 # Сторонние (описание каждого — docs/crates.md)
 winit = "0.30.13"
+# Точная версия: от неё зависит версия AAR GameActivity в platforms/android/app/build.gradle.kts
+# (0.6.1 → games-activity 4.4.0). Патч-релиз крейта может её сменить — обновлять вместе
+android-activity = "=0.6.1"
+# Та же версия, что тянет android-activity: вызовы Java (отступы системных панелей)
+jni = "0.22.4"
 # 0.33 — её типы умеет отражать bevy_reflect 0.20 (рефлексия Vec3, Quat... для сцен)
 glam = "0.33.2"
 web-time = "1.1.0"
