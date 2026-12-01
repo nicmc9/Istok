@@ -182,13 +182,13 @@ fn layout_one(
                 CacheKeyFlags::DISABLE_HINTING,
             );
             let Some(slot) = atlas.glyph(key, &mut system.fonts, &mut system.swash)? else {
-                continue; // пробел или цветной глиф
+                continue; // пробел
             };
             let origin_x = glyph.x + glyph.x_offset * glyph.font_size;
             let baseline = run.line_y - glyph.y_offset * glyph.font_size;
             let min = Vec2::new(origin_x + slot.left * k, baseline + slot.top * k);
             let max = min + Vec2::new(slot.width, slot.height) * k;
-            raw.push((min, max, slot.uv_min, slot.uv_max));
+            raw.push((min, max, slot.uv_min, slot.uv_max, slot.color));
         }
     }
     if text.align != TextAlign::Left
@@ -203,7 +203,7 @@ fn layout_one(
     let convert = |p: Vec2| Vec2::new(p.x - anchor.x, anchor.y - p.y) * scale;
     let glyphs = raw
         .into_iter()
-        .map(|(min, max, uv_min, uv_max)| {
+        .map(|(min, max, uv_min, uv_max, color)| {
             // Y переворачивается: верх глифа (min.y) становится max.y
             let (a, b) = (convert(min), convert(max));
             PlacedGlyph {
@@ -211,6 +211,7 @@ fn layout_one(
                 max: Vec2::new(b.x, a.y),
                 uv_min,
                 uv_max,
+                color,
             }
         })
         .collect();

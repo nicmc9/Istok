@@ -6,16 +6,19 @@
 //!   (латиница и кириллица); недостающие символы ищутся в остальных загруженных шрифтах.
 //! - Вёрстка — `cosmic-text` (шейпинг HarfBuzz-совместимым `harfrust`, переносы, двунаправленный
 //!   текст), растеризация — `swash`. Результат — компонент [`TextLayout`].
-//! - Глифы хранятся как поля расстояний (SDF, см. `sdf.rs`) в общем атласе [`GlyphAtlas`]:
-//!   одна растеризация на глиф для любых размеров, чёткие края, обводка без затрат.
+//! - Глифы хранятся как поля расстояний в общем атласе [`GlyphAtlas`]: одна растеризация на
+//!   глиф для любых размеров, чёткие края, обводка без затрат. RGB — многоканальное поле
+//!   (MSDF, `msdf.rs`): острые углы у крупного текста; A — точный SDF (`sdf.rs`) для обводки.
+//! - Цветные глифы (эмодзи) — картинкой RGBA в том же атласе. Нужен шрифт с ними (COLR или
+//!   растровые CBDT/sbix), загруженный как [`Font`]: он станет запасным для недостающих
+//!   символов.
 //!
 //! Рисует текст `engine_render`: читает `TextLayout` и изменения атласа.
-//!
-//! Ограничения: MSDF (острые углы у крупного текста) и цветные глифы (эмодзи) — позже.
 
 mod atlas;
 mod font;
 mod layout;
+mod msdf;
 mod sdf;
 mod text;
 
@@ -23,7 +26,7 @@ use engine_assets::AssetAppExt;
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::*;
 
-pub use atlas::{AtlasChanges, AtlasUpdate, GlyphAtlas, SDF_PX, SPREAD};
+pub use atlas::{ATLAS_BYTES_PER_PIXEL, AtlasChanges, AtlasUpdate, GlyphAtlas, SDF_PX, SPREAD};
 pub use font::{Font, FontLoader};
 pub use layout::TextSystem;
 pub use text::{Outline, PlacedGlyph, Text, TextAlign, TextLayout, TextMode};

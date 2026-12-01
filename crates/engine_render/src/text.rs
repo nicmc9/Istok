@@ -15,14 +15,17 @@ use engine_core::Window;
 use engine_ecs::prelude::*;
 use engine_math::{Mat4, Vec2, Vec3};
 use engine_scene::{GlobalTransform, Visibility, is_visible};
-use engine_text::{AtlasChanges, GlyphAtlas, SDF_PX, SPREAD, Text, TextLayout, TextMode};
+use engine_text::{
+    ATLAS_BYTES_PER_PIXEL, AtlasChanges, GlyphAtlas, SDF_PX, SPREAD, Text, TextLayout, TextMode,
+};
 
 use crate::command::RenderCommand;
 use crate::frontend::RenderFrontend;
 
 // ---------- главный поток ----------
 
-/// Вершина глифа (64 байта). Режим — в `position.w`: 0 — мир, 1 — подпись, 2 — экран.
+/// Вершина глифа (64 байта). Режим — в `position.w`: 0 — мир, 1 — подпись, 2 — экран;
+/// +[`COLOR_GLYPH`] — цветной глиф (картинка, а не поле расстояний).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct TextVertex {
@@ -39,6 +42,8 @@ pub(crate) struct TextVertex {
 const MODE_WORLD: f32 = 0.0;
 const MODE_LABEL: f32 = 1.0;
 const MODE_SCREEN: f32 = 2.0;
+/// Прибавка к режиму у цветного глифа.
+const COLOR_GLYPH: f32 = 4.0;
 
 /// Вершины текста кадра.
 #[derive(Debug, Clone, Default)]
@@ -120,8 +125,10 @@ pub(crate) fn extract_text(
                     (Vec2::new(b.x, a.y), [u1, v1]),
                     (Vec2::new(b.x, b.y), [u1, v0]),
                 ];
+                let kind = if glyph.color { COLOR_GLYPH } else { 0.0 };
                 for (point, uv) in quad {
-                    let (position, offset) = corner(point);
+                    let (mut position, offset) = corner(point);
+                    position[3] += kind;
                     out.push(TextVertex {
                         position,
                         offset_uv: [offset[0], offset[1], uv[0], uv[1]],
@@ -320,7 +327,7 @@ impl TextRenderer {
                 &update.data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(update.width),
+                    bytes_per_row: Some(update.width * ATLAS_BYTES_PER_PIXEL),
                     rows_per_image: None,
                 },
                 wgpu::Extent3d {
@@ -515,7 +522,8 @@ fn create_atlas(device: &wgpu::Device, size: u32) -> wgpu::Texture {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
+        // Байты как есть: RGB — расстояния, у цветных глифов — sRGB (переводит шейдер)
+        format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })

@@ -1,5 +1,7 @@
-// Текст из SDF-атласа (R2-03). Один шейдер для трёх режимов, режим — в position.w:
-// 0 — мир, 1 — подпись над точкой мира, 2 — экран (пиксели от левого верхнего угла).
+// Текст из атласа полей расстояний (R2-03, Б-15). Один шейдер для трёх режимов, режим —
+// в position.w: 0 — мир, 1 — подпись над точкой мира, 2 — экран (пиксели от левого верхнего
+// угла); +4 — цветной глиф (эмодзи): в атласе картинка sRGB, а не расстояния.
+// Атлас: RGB — MSDF (заливка по медиане, острые углы), A — точный SDF (обводка).
 
 #include "color.wgsl"
 
@@ -25,12 +27,19 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) outline: vec4<f32>,
+    @location(3) @interpolate(flat) color_glyph: u32,
 };
+
+fn median(r: f32, g: f32, b: f32) -> f32 {
+    return max(min(r, g), min(max(r, g), b));
+}
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    let mode = u32(in.position.w + 0.5);
+    let kind = u32(in.position.w + 0.5);
+    let mode = kind & 3u;
+    out.color_glyph = kind >> 2u;
     let to_ndc = 2.0 / text.screen.xy;
     if (mode == 0u) {
         out.clip_position = text.view_proj * vec4<f32>(in.position.xyz, 1.0);
@@ -56,18 +65,29 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let distance = textureSample(atlas, atlas_sampler, in.uv).r;
-    // Ширина сглаживания — изменение значения SDF на один пиксель экрана: край чёткий
-    // и у мелкого, и у крупного текста
-    let aa = max(fwidth(distance) * 0.5, 1e-4);
-    let fill = smoothstep(0.5 - aa, 0.5 + aa, distance);
-    var color = in.color.rgb;
-    var alpha = fill;
-    if (in.outline.a > 0.0) {
-        // Обводка — тот же контур, но на уровне ниже 0.5 (дальше от буквы)
-        let edge = 0.5 - in.outline.a;
-        alpha = smoothstep(edge - aa, edge + aa, distance);
-        color = mix(in.outline.rgb, color, fill);
+    let texel = textureSample(atlas, atlas_sampler, in.uv);
+    var color: vec3<f32>;
+    var alpha: f32;
+    if (in.color_glyph != 0u) {
+        // Эмодзи: свой цвет, от текста — только прозрачность
+        color = srgb_to_linear(texel.rgb);
+        alpha = texel.a;
+    } else {
+        let distance = median(texel.r, texel.g, texel.b);
+        // Ширина сглаживания — изменение значения поля на один пиксель экрана: край
+        // чёткий и у мелкого, и у крупного текста
+        let aa = max(fwidth(distance) * 0.5, 1e-4);
+        let fill = smoothstep(0.5 - aa, 0.5 + aa, distance);
+        color = in.color.rgb;
+        alpha = fill;
+        if (in.outline.a > 0.0) {
+            // Обводка — по точному SDF (A): MSDF вдали от контура неточен
+            let sdf = texel.a;
+            let sdf_aa = max(fwidth(sdf) * 0.5, 1e-4);
+            let edge = 0.5 - in.outline.a;
+            alpha = max(fill, smoothstep(edge - sdf_aa, edge + sdf_aa, sdf));
+            color = mix(in.outline.rgb, color, fill);
+        }
     }
     alpha *= in.color.a;
     if (alpha <= 0.0) {

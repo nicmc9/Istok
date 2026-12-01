@@ -25,6 +25,7 @@
 | Файл | Лицензия | В git | Для чего |
 |------|----------|-------|----------|
 | `fonts/NotoSans-Regular.ttf` | SIL Open Font License 1.1 (`fonts/OFL.txt`), Noto Project Authors | да | Загрузка шрифта как ресурса, латиница и кириллица. Можно включать в продукт |
+| `fonts/Twemoji.Mozilla.ttf` | Рисунки — CC-BY 4.0, Twitter, Inc and other contributors ([Twemoji](https://github.com/twitter/twemoji)); сборка шрифта — Apache 2.0, Mozilla Foundation (`fonts/Twemoji.LICENSE.md`). Версия v0.7.0 из [mozilla/twemoji-colr](https://github.com/mozilla/twemoji-colr/releases/tag/v0.7.0), SHA-256 `6d90152e…299ee8e` | да | Цветные эмодзи (COLR) в сцене `text` (Б-15). В продукте нужна атрибуция: «Emoji graphics by Twemoji, CC-BY 4.0» |
 
 Шрифт по умолчанию (Ubuntu Light) встроен через `epaint_default_fonts`, лицензия — Ubuntu Font Licence 1.0.
 

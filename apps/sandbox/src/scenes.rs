@@ -52,8 +52,13 @@ pub fn setup(
     if let Some(bounce) = bounce {
         commands.insert_resource(bounce);
     }
-    if scene.as_ref() == "sprites" {
-        spawn_sprites(&mut commands, &mut images, &mut atlases, &mut clips);
+    // Плоские сцены: без моделей, пола и света
+    if matches!(scene.as_ref(), "sprites" | "text") {
+        if scene.as_ref() == "text" {
+            spawn_text_scene(&mut commands, &server);
+        } else {
+            spawn_sprites(&mut commands, &mut images, &mut atlases, &mut clips);
+        }
         commands.insert_resource(demo);
         return;
     }
@@ -479,6 +484,47 @@ pub fn console_commands() -> [ConsoleCommand; 2] {
         .with_usage("sun <яркость>")
         .cheat(),
     ]
+}
+
+/// Шрифт с эмодзи: пока ресурс жив, `TextSystem` берёт из него недостающие символы.
+#[derive(Resource)]
+pub struct EmojiFont(#[allow(dead_code)] Handle<Font>);
+
+/// Сцена `text` (Б-15): крупный заголовок — острые углы MSDF, эмодзи рядом с кириллицей
+/// (шрифт Twemoji как запасной), обводка, мелкий текст.
+fn spawn_text_scene(commands: &mut Commands, server: &AssetServer) {
+    let noto = server.load::<Font>("fonts/NotoSans-Regular.ttf");
+    commands.insert_resource(EmojiFont(server.load("fonts/Twemoji.Mozilla.ttf")));
+    commands.spawn(Camera2d::default());
+    let white = [0.95, 0.95, 0.95, 1.0];
+    let lines: [(&str, f32, f32, bool); 5] = [
+        ("Istok ЖМ", 200.0, 40.0, false),
+        ("Привет 👋 🦊 🚀 мир", 64.0, 290.0, false),
+        ("Обводка 😀 без размытия", 56.0, 390.0, true),
+        (
+            "Мелкий текст: съешь же ещё этих мягких французских булок 🍞",
+            16.0,
+            480.0,
+            false,
+        ),
+        (
+            "Средний текст: 0123456789 ¿¡ «ёлки» — WAVY & AV",
+            28.0,
+            520.0,
+            false,
+        ),
+    ];
+    for (content, size, y, outline) in lines {
+        let mut text = Text::screen(content, size, Vec2::new(40.0, y))
+            .with_font(noto.clone())
+            .with_color(white);
+        if outline {
+            text = text
+                .with_color([1.0, 0.85, 0.3, 1.0])
+                .with_outline(0.08, [0.1, 0.05, 0.3, 1.0]);
+        }
+        commands.spawn(text);
+    }
 }
 
 /// Текст витрины: вывеска в мире и подписи над моделями.
