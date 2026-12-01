@@ -95,6 +95,10 @@ pub struct Collider {
     pub density: f32,
     /// Датчик: не сталкивается, только сообщает о пересечениях (`CollisionEvent`).
     pub sensor: bool,
+    /// Сдвиг формы от начала координат тела, в осях тела. Масштаб `Transform` действует и на
+    /// него. Персонаж: начало координат в ногах, капсула стоит над ним.
+    #[reflect(default)]
+    pub offset: Vec3,
 }
 
 impl Collider {
@@ -105,6 +109,7 @@ impl Collider {
             restitution: 0.0,
             density: 1.0,
             sensor: false,
+            offset: Vec3::ZERO,
         }
     }
 
@@ -167,6 +172,56 @@ impl Collider {
     pub fn sensor(mut self) -> Self {
         self.sensor = true;
         self
+    }
+
+    /// Сдвиг формы от начала координат тела (см. [`Self::offset`]).
+    #[must_use]
+    pub fn with_offset(mut self, offset: Vec3) -> Self {
+        self.offset = offset;
+        self
+    }
+}
+
+/// Группы столкновений: в каких группах тело (`memberships`, биты) и с какими группами
+/// сталкивается (`filter`). Два тела сталкиваются, если каждое входит в фильтр другого.
+/// Без компонента тело во всех группах и сталкивается со всеми.
+///
+/// ```ignore
+/// const PLAYER: u32 = 1 << 0;
+/// const ENEMY: u32 = 1 << 1;
+/// const BULLET: u32 = 1 << 2;
+/// // Пули игрока летят сквозь игрока и друг друга, попадают во врагов и мир
+/// CollisionGroups::new(BULLET, !(PLAYER | BULLET));
+/// ```
+///
+/// Датчики фильтруются так же. Лучи — по [`crate::RayFilter::groups`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
+pub struct CollisionGroups {
+    pub memberships: u32,
+    pub filter: u32,
+}
+
+impl CollisionGroups {
+    /// Во всех группах, сталкивается со всеми.
+    pub const ALL: Self = Self::new(u32::MAX, u32::MAX);
+
+    pub const fn new(memberships: u32, filter: u32) -> Self {
+        Self {
+            memberships,
+            filter,
+        }
+    }
+
+    /// Сталкиваются ли два тела с такими группами.
+    pub const fn test(self, other: Self) -> bool {
+        self.memberships & other.filter != 0 && other.memberships & self.filter != 0
+    }
+}
+
+impl Default for CollisionGroups {
+    fn default() -> Self {
+        Self::ALL
     }
 }
 

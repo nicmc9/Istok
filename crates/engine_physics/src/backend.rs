@@ -8,18 +8,60 @@
 use engine_ecs::prelude::*;
 use engine_math::Vec3;
 
-use crate::components::{Collider, CollisionEvent, Damping, Pose, RigidBody, Velocity};
+use crate::character::CharacterController;
+use crate::components::{
+    Collider, CollisionEvent, CollisionGroups, Damping, Pose, RigidBody, Velocity,
+};
+use crate::joint::Joint;
 
 /// Всё, что нужно бэкенду для создания тела.
 #[derive(Debug, Clone)]
 pub struct BodyDesc {
     pub kind: RigidBody,
     pub pose: Pose,
-    /// Коллайдер с уже применённым масштабом `Transform`.
+    /// Коллайдер с уже применённым масштабом `Transform` (форма и сдвиг).
     pub collider: Collider,
+    pub groups: CollisionGroups,
     pub velocity: Velocity,
     pub damping: Damping,
     pub ccd: bool,
+}
+
+/// Какие тела видит луч.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RayFilter {
+    /// Группы луча: попадает в тело, если они проходят [`CollisionGroups::test`] с группами
+    /// тела. По умолчанию — все.
+    pub groups: CollisionGroups,
+    /// Тело, которое луч не видит (например, сам стреляющий).
+    pub exclude: Option<Entity>,
+    /// Видеть датчики. По умолчанию нет.
+    pub sensors: bool,
+}
+
+impl RayFilter {
+    /// Только тела, входящие хотя бы в одну из групп `filter`.
+    pub fn groups(filter: u32) -> Self {
+        Self {
+            groups: CollisionGroups::new(u32::MAX, filter),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn excluding(mut self, entity: Entity) -> Self {
+        self.exclude = Some(entity);
+        self
+    }
+}
+
+/// Итог движения персонажа за шаг.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CharacterMove {
+    /// Сдвиг, который получилось сделать (с учётом стен, склонов, ступеней).
+    pub translation: Vec3,
+    /// Стоит на земле после сдвига.
+    pub grounded: bool,
 }
 
 /// Попадание луча.
@@ -57,8 +99,24 @@ pub trait PhysicsBackend: Send + Sync + 'static {
         origin: Vec3,
         direction: Vec3,
         max_distance: f32,
-        exclude: Option<Entity>,
+        filter: &RayFilter,
     ) -> Option<RayHit>;
+    /// Ставит или заменяет сустав сущности `entity` (её тело — второе) с телом
+    /// `joint.target`. Если какого-то тела ещё нет, сустав ждёт его: бэкенд создаёт сустав,
+    /// как только есть оба, и восстанавливает его после пересоздания тела.
+    fn set_joint(&mut self, entity: Entity, joint: &Joint);
+    fn remove_joint(&mut self, entity: Entity);
+    /// Двигает персонажа (тело `entity` с формой его коллайдера) из `pose` на `movement`:
+    /// скольжение вдоль стен, склоны, ступени, прилипание к земле, толчок динамических тел.
+    /// Само тело не переносит: сдвиг применяет вызывающий. `None` — тела нет.
+    fn move_character(
+        &mut self,
+        entity: Entity,
+        controller: &CharacterController,
+        pose: Pose,
+        movement: Vec3,
+        dt: f32,
+    ) -> Option<CharacterMove>;
     fn body_count(&self) -> usize;
 }
 
@@ -82,7 +140,24 @@ impl Physics {
     }
 
     pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RayHit> {
-        self.backend.raycast(origin, direction, max_distance, None)
+        self.backend
+            .raycast(origin, direction, max_distance, &RayFilter::default())
+    }
+
+    /// Луч с фильтром: группы, исключённое тело, датчики.
+    ///
+    /// ```ignore
+    /// let ground = physics.raycast_filtered(origin, -Vec3::Y, 2.0, &RayFilter::groups(WORLD));
+    /// ```
+    pub fn raycast_filtered(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &RayFilter,
+    ) -> Option<RayHit> {
+        self.backend
+            .raycast(origin, direction, max_distance, filter)
     }
 
     /// Луч, не видящий тело `exclude` (например, самого стреляющего).
@@ -93,8 +168,12 @@ impl Physics {
         max_distance: f32,
         exclude: Entity,
     ) -> Option<RayHit> {
-        self.backend
-            .raycast(origin, direction, max_distance, Some(exclude))
+        self.backend.raycast(
+            origin,
+            direction,
+            max_distance,
+            &RayFilter::default().excluding(exclude),
+        )
     }
 
     pub fn body_count(&self) -> usize {

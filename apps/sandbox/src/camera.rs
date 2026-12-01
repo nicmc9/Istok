@@ -77,3 +77,30 @@ pub fn orbit_camera(
         transform.rotation = rotation;
     }
 }
+
+/// Команда консоли `camera <yaw> <pitch> [distance]` — угол орбитальной камеры в градусах.
+/// Для скриншотов без окна: `console.exec=camera 90 -20 3`.
+pub fn camera_command() -> ConsoleCommand {
+    ConsoleCommand::new(
+        "camera",
+        "Угол орбитальной камеры: поворот и наклон в градусах, расстояние в метрах",
+        |world, args| {
+            let number = |v: &String| v.parse::<f32>().map_err(|_| format!("«{v}» — не число"));
+            let (yaw, pitch, distance) = match args {
+                [yaw, pitch] => (number(yaw)?, number(pitch)?, None),
+                [yaw, pitch, distance] => (number(yaw)?, number(pitch)?, Some(number(distance)?)),
+                _ => return Err("использование: camera <поворот> <наклон> [расстояние]".to_owned()),
+            };
+            let mut cameras = world.query::<&mut OrbitCamera>();
+            for mut orbit in cameras.iter_mut(world) {
+                orbit.yaw = yaw.to_radians();
+                orbit.pitch = pitch.to_radians();
+                if let Some(distance) = distance {
+                    orbit.distance = distance;
+                }
+            }
+            Ok(format!("камера: {yaw}°, {pitch}°"))
+        },
+    )
+    .with_usage("camera <yaw> <pitch> [distance]")
+}

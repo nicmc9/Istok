@@ -1,7 +1,7 @@
 //! Физика в витрине: пирамида из кубов, мячи, команда консоли `drop`.
 
 use engine::assets::formats::{Material, Mesh};
-use engine::math::Vec3;
+use engine::math::{Quat, Vec3};
 use engine::physics::Damping;
 use engine::prelude::*;
 
@@ -84,24 +84,45 @@ pub fn create_assets(
     (demo, bounce)
 }
 
-/// Пирамида 4 × 4 → 1 из кубов и три мяча над ней.
 /// Неподвижная ступенька: центр и половины размеров, м (АН-13 — стопы лисы на ней с IK).
 pub fn spawn_step(commands: &mut Commands, demo: &PhysicsDemo, center: Vec3, half: Vec3) {
-    commands.spawn((
-        Mesh3d {
-            mesh: demo.cube_mesh.clone(),
-            materials: vec![Some(demo.cube_material.clone())],
-        },
+    spawn_box(
+        commands,
+        demo,
         RigidBody::Fixed,
-        Collider::cuboid(Vec3::splat(CUBE_HALF)),
-        Transform {
-            translation: center,
-            scale: half / CUBE_HALF,
-            ..Transform::default()
-        },
-    ));
+        center,
+        half,
+        Quat::IDENTITY,
+    );
 }
 
+/// Коробка из куба демо: вид тела, центр, половины размеров (м), поворот.
+pub fn spawn_box(
+    commands: &mut Commands,
+    demo: &PhysicsDemo,
+    kind: RigidBody,
+    center: Vec3,
+    half: Vec3,
+    rotation: Quat,
+) -> Entity {
+    commands
+        .spawn((
+            Mesh3d {
+                mesh: demo.cube_mesh.clone(),
+                materials: vec![Some(demo.cube_material.clone())],
+            },
+            kind,
+            Collider::cuboid(Vec3::splat(CUBE_HALF)),
+            Transform {
+                translation: center,
+                rotation,
+                scale: half / CUBE_HALF,
+            },
+        ))
+        .id()
+}
+
+/// Пирамида 4 × 4 → 1 из кубов и три мяча над ней.
 pub fn spawn_pyramid(commands: &mut Commands, demo: &mut PhysicsDemo) {
     let size = CUBE_HALF * 2.0;
     for level in 0..4u8 {

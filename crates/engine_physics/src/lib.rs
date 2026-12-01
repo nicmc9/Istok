@@ -5,25 +5,39 @@
 //! - Шаг — в `FixedUpdate`, с частотой логики (`sim.hz`); рендер интерполирует между шагами.
 //! - Код меняет тело через компоненты: новый `Transform` — телепорт (у кинематических —
 //!   движение к цели), новая `Velocity` — скорость, новый масштаб — пересоздание формы.
-//! - Столкновения — сообщения [`CollisionEvent`], лучи — [`Physics::raycast`].
+//! - Столкновения — сообщения [`CollisionEvent`], лучи — [`Physics::raycast`]; кто с кем
+//!   сталкивается и кого видит луч — [`CollisionGroups`], [`RayFilter`].
+//! - Суставы — [`Joint`]: петля, ползун, шарнир, сцепка, верёвка, пружина.
+//! - Персонаж под управлением игры — [`CharacterController`] (кинематическое тело).
+//! - Системы — в наборе [`PhysicsSystems`] стадии `FixedUpdate`, после анимации
+//!   (`AnimationSystems`): root motion шага успевает в контроллер персонажа.
 //! - Земля под стопами для IK (`engine_scene::Ik`, цели `foot`) — лучом после шага.
 //! - CVar: `physics.enabled` — создать мир (по умолчанию нет), `physics.debug` — коллайдеры
 //!   линиями, `physics.paused` — остановить симуляцию.
 
 mod backend;
+mod character;
 mod components;
 mod debug;
 mod feet;
+mod joint;
 mod sync;
 
 use engine_core::{App, CVar, CVarFlags, Plugin, Stage};
 use engine_ecs::prelude::*;
 
-pub use backend::{BodyDesc, Physics, PhysicsBackend, RayHit};
+pub use backend::{BodyDesc, CharacterMove, Physics, PhysicsBackend, RayFilter, RayHit};
+pub use character::{CharacterController, CharacterState};
 pub use components::{
-    Ccd, Collider, ColliderShape, CollisionEvent, Damping, Gravity, Impulse, Pose, RigidBody,
-    Velocity,
+    Ccd, Collider, ColliderShape, CollisionEvent, CollisionGroups, Damping, Gravity, Impulse, Pose,
+    RigidBody, Velocity,
 };
+pub use joint::{Joint, JointKind, Motor};
+
+/// Набор систем шага физики (`FixedUpdate`). Игра, которая двигает тела или персонажей,
+/// ставит свои системы `.before(PhysicsSystems)`, а читающие итог шага — `.after(...)`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PhysicsSystems;
 
 pub static PHYSICS_ENABLED: CVar<bool> = CVar::new(
     "physics.enabled",
@@ -52,6 +66,9 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Velocity>()
             .register_type::<Damping>()
             .register_type::<Ccd>()
+            .register_type::<CollisionGroups>()
+            .register_type::<Joint>()
+            .register_type::<CharacterController>()
             .register_cvar(&PHYSICS_DEBUG)
             .register_cvar(&PHYSICS_PAUSED)
             .init_resource::<Gravity>()
@@ -60,12 +77,16 @@ impl Plugin for PhysicsPlugin {
                 Stage::FixedUpdate,
                 (
                     sync::sync_bodies,
+                    joint::sync_joints,
+                    character::move_characters,
                     sync::push_changes,
                     sync::step,
                     sync::pull_results,
                     feet::ground_feet,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(PhysicsSystems)
+                    .after(engine_scene::AnimationSystems),
             )
             .add_systems(Stage::PostUpdate, debug::draw_colliders);
     }

@@ -1,6 +1,7 @@
 //! Отладочная отрисовка коллайдеров линиями (CVar `physics.debug`). Цвет — по виду тела:
 //! динамические — зелёные, неподвижные — серые, кинематические — синие, датчики — жёлтые.
-//! Форма берётся из компонентов с тем же масштабом, что ушёл в бэкенд.
+//! Форма берётся из компонентов с тем же масштабом, что ушёл в бэкенд. Суставы — оранжевые
+//! отрезки от центра тела к точке крепления и между точками крепления.
 
 use std::f32::consts::{PI, TAU};
 
@@ -11,6 +12,7 @@ use engine_scene::Transform;
 
 use crate::PHYSICS_DEBUG;
 use crate::components::{Collider, ColliderShape, RigidBody};
+use crate::joint::Joint;
 
 /// Отрезков на окружность.
 const SEGMENTS: usize = 24;
@@ -20,10 +22,23 @@ const MAX_TRIANGLES: usize = 20_000;
 pub(crate) fn draw_colliders(
     debug: Option<ResMut<DebugDraw>>,
     bodies: Query<(&RigidBody, &Collider, &Transform)>,
+    joints: Query<(&Joint, &Transform)>,
+    transforms: Query<&Transform>,
 ) {
     let Some(mut debug) = debug.filter(|_| PHYSICS_DEBUG.get()) else {
         return;
     };
+    let joint_color = Color::rgb(1.0, 0.55, 0.15);
+    for (joint, own) in &joints {
+        let Ok(target) = transforms.get(joint.target) else {
+            continue;
+        };
+        let a = own.translation + own.rotation * joint.anchor;
+        let b = target.translation + target.rotation * joint.target_anchor;
+        debug.line(own.translation, a, joint_color);
+        debug.line(target.translation, b, joint_color);
+        debug.line(a, b, joint_color);
+    }
     for (kind, collider, transform) in &bodies {
         let color = if collider.sensor {
             Color::rgb(1.0, 0.85, 0.2)
@@ -37,7 +52,8 @@ pub(crate) fn draw_colliders(
         let shape = collider.shape.scaled(transform.scale);
         let mut lines = Lines {
             debug: &mut debug,
-            origin: transform.translation,
+            origin: transform.translation
+                + transform.rotation * (collider.offset * transform.scale),
             rotation: transform.rotation,
             color,
         };

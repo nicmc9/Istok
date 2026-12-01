@@ -51,7 +51,9 @@ impl Plugin for SandboxPlugin {
         for command in scenes::console_commands() {
             app.add_console_command(command);
         }
-        app.add_console_command(physics::drop_command());
+        app.add_console_command(physics::drop_command())
+            .add_console_command(character::walk_command())
+            .add_console_command(camera::camera_command());
         for command in save::console_commands() {
             app.add_console_command(command);
         }
@@ -88,7 +90,7 @@ impl Plugin for SandboxPlugin {
                     physics::despawn_fallen,
                 ),
             );
-        app.add_systems(Stage::FixedUpdate, character::move_character);
+        character::add_systems(app);
         // События столкновений регистрирует плагин физики — без него система не соберётся в мир
         if engine::physics::PHYSICS_ENABLED.get() {
             app.add_systems(Stage::Update, physics::bounce_sounds);

@@ -29,7 +29,7 @@ mod root_motion;
 
 use engine_assets::AssetAppExt;
 use engine_core::{App, Plugin, Stage};
-use engine_ecs::prelude::{ChildOf, IntoScheduleConfigs, Name};
+use engine_ecs::prelude::{ChildOf, IntoScheduleConfigs, Name, SystemSet, bevy_ecs};
 
 pub use anim_graph::{
     AnimGraph, AnimGraphLoader, ClipRef, Condition, GraphDef, GraphError, LayerDef, MachineDef,
@@ -52,6 +52,12 @@ pub use lod::{ANIM_LOD, ANIM_LOD_BUDGET, ANIM_LOD_DISTANCE, ANIM_TIME_SCALE};
 pub use propagate::{is_visible, propagate_transforms};
 pub use retarget::{HumanBone, Humanoid, RetargetError, retarget};
 pub use root_motion::RootMotion;
+
+/// Набор систем шага анимации (`FixedUpdate`): граф, выборка поз, root motion, IK, запись
+/// в кости, события. Физика идёт после него (`engine_physics::PhysicsSystems`). Игра,
+/// которая читает `root_delta` или события шага, ставит системы `.after(AnimationSystems)`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AnimationSystems;
 
 /// Подключает сцену. Требует `AssetPlugin` (для glTF).
 #[derive(Debug, Default)]
@@ -104,7 +110,8 @@ impl Plugin for ScenePlugin {
                     property::apply_properties,
                     fx::simulate,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(AnimationSystems),
             )
             .add_systems(
                 Stage::PostUpdate,

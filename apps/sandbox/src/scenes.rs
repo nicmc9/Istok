@@ -139,7 +139,7 @@ pub fn setup(
         spawn_effects(&mut commands, &mut images, at);
     }
     if scene.as_ref() == "character" {
-        crate::character::spawn_steps(&mut commands, &demo);
+        crate::character::spawn_course(&mut commands, &demo);
     } else if !matches!(scene.as_ref(), "sponza" | "helmet" | "fx" | "orcs") {
         crate::physics::spawn_pyramid(&mut commands, &mut demo);
         // Под передними лапами лисы: без IK они в ступеньке, с IK (клавиша I) — на ней

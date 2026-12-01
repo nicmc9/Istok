@@ -3,12 +3,20 @@
 //! Лиса ходит клавишами: WASD или стрелки — идти (относительно камеры), Shift — бежать,
 //! L — оглядеться. Граф `anim/fox_character.animgraph.ron` выбирает стойку, шаг или бег
 //! по скорости; лапы встают на ступени (IK по лучам физики); со звуком слышны шаги.
+//!
+//! Тело лисы — капсула с контроллером персонажа (Б-18): лестница, пологий склон (крутой —
+//! нет), ящик толкается, цепь раскачивается, дверь на петле открывается. Без физики
+//! (`physics.enabled=false`) лиса ходит по ровному полу сквозь всё.
+
+use std::f32::consts::FRAC_PI_2;
 
 use engine::math::{Quat, Vec3};
+use engine::physics::{CharacterController, CharacterState, Joint, PhysicsSystems};
 use engine::prelude::*;
-use engine::scene::{AnimGraph, AnimationPlayer, Animator};
+use engine::scene::{AnimGraph, AnimationPlayer, AnimationSystems, Animator};
 
 use crate::camera::OrbitCamera;
+use crate::physics::{PhysicsDemo, spawn_box, spawn_step};
 use crate::scenes::FitTo;
 
 const FOX: &str = "models/khronos/Fox/Fox.glb";
@@ -19,6 +27,9 @@ const WALK: f32 = 134.0;
 const RUN: f32 = 266.0;
 /// Разгон, единиц скелета в секунду за секунду.
 const ACCELERATION: f32 = 400.0;
+/// Капсула лисы, м: радиус и рост. Начало координат лисы — в лапах.
+const BODY_RADIUS: f32 = 0.25;
+const BODY_HEIGHT: f32 = 0.8;
 
 /// Персонаж под управлением игрока: куда хочет и с какой скоростью идёт.
 #[derive(Component, Default)]
@@ -28,6 +39,8 @@ pub struct Character {
     run: bool,
     /// Скорость, единиц скелета в секунду.
     speed: f32,
+    /// Направление и бег от команды `walk` вместо клавиш (проверка без окна).
+    scripted: Option<(Vec3, bool)>,
 }
 
 /// Шаг 2–5 руководства: модель, граф, IK — одной сущностью.
@@ -48,24 +61,148 @@ pub fn spawn(commands: &mut Commands, server: &AssetServer) {
     ));
 }
 
-/// Лестница перед лисой: три ступени по 8 см и площадка наверху.
-pub fn spawn_steps(commands: &mut Commands, demo: &crate::physics::PhysicsDemo) {
+/// Полоса препятствий: лестница перед лисой (три ступени по 8 см и площадка), справа
+/// пологий склон 15°, слева крутой 50°, ящик, цепь и дверь на петле.
+pub fn spawn_course(commands: &mut Commands, demo: &PhysicsDemo) {
     for step in 1..=3_u8 {
         let height = 0.08 * f32::from(step);
         let z = -1.4 - 0.6 * f32::from(step);
-        crate::physics::spawn_step(
+        spawn_step(
             commands,
             demo,
             Vec3::new(0.0, height * 0.5, z),
             Vec3::new(0.8, height * 0.5, 0.3),
         );
     }
-    crate::physics::spawn_step(
+    spawn_step(
         commands,
         demo,
         Vec3::new(0.0, 0.12, -4.7),
         Vec3::new(0.8, 0.12, 1.2),
     );
+    // Склоны поднимаются к −Z: нижний край на полу у z = −1.5. Крутой — короткий: верх ниже
+    // роста лисы, под ним не пройти
+    for (x, degrees, length) in [(2.2_f32, 15.0_f32, 1.6_f32), (-2.2, 50.0, 0.4)] {
+        let angle = degrees.to_radians();
+        let thickness = 0.04;
+        spawn_box(
+            commands,
+            demo,
+            RigidBody::Fixed,
+            Vec3::new(
+                x,
+                length * angle.sin() - thickness,
+                -1.5 - length * angle.cos(),
+            ),
+            Vec3::new(0.6, thickness, length),
+            Quat::from_rotation_x(angle),
+        );
+    }
+    // Ящик справа впереди: лиса толкает его грудью
+    spawn_box(
+        commands,
+        demo,
+        RigidBody::Dynamic,
+        Vec3::new(1.2, 0.2, 1.2),
+        Vec3::splat(0.2),
+        Quat::IDENTITY,
+    );
+    spawn_chain(commands, demo, Vec3::new(-1.4, 1.5, 1.2), 6);
+    spawn_door(commands, demo, Vec3::new(1.6, 0.0, 2.6));
+}
+
+/// Цепь из `links` звеньев на шарнирах, подвешенная в точке `top`.
+fn spawn_chain(commands: &mut Commands, demo: &PhysicsDemo, top: Vec3, links: u8) {
+    // Звено 14 см, шарниры на 2 см дальше его краёв: между звеньями видны зазоры
+    const HALF: Vec3 = Vec3::new(0.05, 0.07, 0.05);
+    const PIN: f32 = 0.09;
+    let mut above = spawn_box(
+        commands,
+        demo,
+        RigidBody::Fixed,
+        top,
+        Vec3::splat(0.05),
+        Quat::IDENTITY,
+    );
+    let mut above_anchor = Vec3::ZERO;
+    for i in 0..links {
+        let center = top - Vec3::Y * (PIN * (2.0 * f32::from(i) + 1.0));
+        let link = spawn_box(
+            commands,
+            demo,
+            RigidBody::Dynamic,
+            center,
+            HALF,
+            Quat::IDENTITY,
+        );
+        commands
+            .entity(link)
+            .insert(Joint::ball(above).with_anchors(Vec3::Y * PIN, above_anchor));
+        above = link;
+        above_anchor = -Vec3::Y * PIN;
+    }
+}
+
+/// Дверь шириной 1 м на петле у столба `post` (на полу): открывается в обе стороны на 90°.
+fn spawn_door(commands: &mut Commands, demo: &PhysicsDemo, post: Vec3) {
+    let height = 0.9;
+    let frame = spawn_box(
+        commands,
+        demo,
+        RigidBody::Fixed,
+        post + Vec3::Y * height * 0.5,
+        Vec3::new(0.04, height * 0.5, 0.04),
+        Quat::IDENTITY,
+    );
+    let door = spawn_box(
+        commands,
+        demo,
+        RigidBody::Dynamic,
+        post + Vec3::new(-0.55, height * 0.5 + 0.02, 0.0),
+        Vec3::new(0.5, height * 0.5 - 0.02, 0.025),
+        Quat::IDENTITY,
+    );
+    commands.entity(door).insert((
+        Joint::hinge(frame, Vec3::Y)
+            .with_anchors(Vec3::new(0.55, 0.0, 0.0), Vec3::new(0.0, 0.02, 0.0))
+            .with_limits(-FRAC_PI_2, FRAC_PI_2),
+        // Без затухания дверь качалась бы долго после толчка
+        engine::physics::Damping {
+            linear: 0.5,
+            angular: 2.0,
+        },
+    ));
+}
+
+/// Лиса вписана в рост (`FitTo` снят), а тела ещё нет.
+type BodyWanted = (With<Character>, Without<Collider>, Without<FitTo>);
+
+/// Тело лисы — когда модель вписана в рост (`FitTo` снят): капсула задаётся в единицах модели,
+/// а их размер в метрах известен только после вписывания.
+pub fn attach_body(
+    mut commands: Commands,
+    physics: Option<Res<engine::physics::Physics>>,
+    characters: Query<(Entity, &Transform), BodyWanted>,
+) {
+    if physics.is_none() {
+        return;
+    }
+    for (entity, transform) in &characters {
+        let units = 1.0 / transform.scale.y;
+        let half_height = (BODY_HEIGHT * 0.5 - BODY_RADIUS) * units;
+        commands.entity(entity).insert((
+            Collider::capsule(half_height, BODY_RADIUS * units)
+                .with_offset(Vec3::Y * BODY_HEIGHT * 0.5 * units),
+            CharacterController {
+                // Ступени лестницы — 8 см
+                step_height: 0.12,
+                snap_to_ground: 0.15,
+                // Лиса лёгкая: ящик и дверь поддаются, но не отлетают
+                push_mass: 15.0,
+                ..CharacterController::default()
+            },
+        ));
+    }
 }
 
 /// Шаг 6 руководства: ввод → желание персонажа. Направление — относительно камеры.
@@ -94,30 +231,34 @@ pub fn read_input(
         wish -= right;
     }
     for (mut character, mut animator) in &mut characters {
-        character.wish = wish.normalize_or_zero();
-        character.run = held([Key::ShiftLeft, Key::ShiftRight]);
+        (character.wish, character.run) = character.scripted.unwrap_or((
+            wish.normalize_or_zero(),
+            held([Key::ShiftLeft, Key::ShiftRight]),
+        ));
         if free && input.key_pressed(Key::L) {
             animator.trigger("look");
         }
     }
 }
 
-/// Шаг логики: разгон, движение и поворот, высота по земле, скорость — в граф. Медленнее
-/// шага клип играет медленнее: лапы не скользят и на разгоне. Высоту тела держит персонаж
-/// (луч вниз), отдельные лапы доводит IK.
-pub fn move_character(
-    fixed: Res<FixedTime>,
-    physics: Option<Res<engine::physics::Physics>>,
-    mut characters: Query<(
-        &mut Character,
-        &mut Transform,
-        &mut Animator,
-        &mut AnimationPlayer,
-    )>,
-    mut cameras: Query<&mut OrbitCamera>,
-) {
+type MovedCharacter<'a> = (
+    &'a mut Character,
+    &'a mut Transform,
+    &'a mut Animator,
+    &'a mut AnimationPlayer,
+    Option<(&'a mut CharacterController, &'a CharacterState)>,
+);
+
+/// Шаг логики: разгон, поворот, скорость — контроллеру персонажа (с физикой) или прямо
+/// в `Transform` (без неё), скорость — в граф. Медленнее шага клип играет медленнее: лапы
+/// не скользят и на разгоне. Упёрлась в стену или толкает ящик — граф и клип получают
+/// фактическую скорость, контроллер — желаемую (толчок не слабеет). Высоту тела держит
+/// контроллер, отдельные лапы доводит IK.
+///
+/// Идёт после анимации и до физики: контроллер сдвинет лису на этом же шаге.
+pub fn move_character(fixed: Res<FixedTime>, mut characters: Query<MovedCharacter>) {
     let dt = fixed.step_secs();
-    for (mut character, mut transform, mut animator, mut player) in &mut characters {
+    for (mut character, mut transform, mut animator, mut player, body) in &mut characters {
         let target = if character.wish == Vec3::ZERO {
             0.0
         } else if character.run {
@@ -132,25 +273,90 @@ pub fn move_character(
             let facing = Quat::from_rotation_y(character.wish.x.atan2(character.wish.z));
             transform.rotation = transform.rotation.slerp(facing, (dt * 8.0).min(1.0));
         }
-        // Едем туда, куда смотрим; единицы скелета → метры через масштаб модели
-        let step = transform.rotation * Vec3::Z * character.speed * transform.scale.x * dt;
-        transform.translation += step;
-        // Земля под персонажем: луч сверху вниз; на ступень тело поднимается плавно
-        if let Some(physics) = physics.as_ref() {
-            let origin = transform.translation + Vec3::Y * 0.5;
-            if let Some(hit) = physics.raycast(origin, -Vec3::Y, 1.5) {
-                let y = &mut transform.translation.y;
-                *y += (hit.point.y - *y) * (dt * 10.0).min(1.0);
-            }
-        }
-        animator.set_float("speed", character.speed);
-        player.speed = if character.speed > 0.0 && character.speed < WALK {
-            (character.speed / WALK).max(0.3)
+        // Единицы скелета → метры через масштаб модели
+        let meters = transform.scale.x;
+        let forward = transform.rotation * Vec3::Z;
+        // Скорость для анимации: у стены или с ящиком — фактическая, лапы не скользят
+        let shown = if let Some((mut controller, state)) = body {
+            controller.velocity = forward * character.speed * meters;
+            let actual = Vec3::new(state.velocity.x, 0.0, state.velocity.z).length() / meters;
+            character.speed.min(actual)
+        } else {
+            transform.translation += forward * character.speed * meters * dt;
+            character.speed
+        };
+        animator.set_float("speed", shown);
+        player.speed = if shown > 0.0 && shown < WALK {
+            (shown / WALK).max(0.3)
         } else {
             1.0
         };
-        for mut orbit in &mut cameras {
-            orbit.target = transform.translation + Vec3::Y * 0.5;
-        }
     }
+}
+
+/// Камера за лисой — после физики, по итогу шага.
+pub fn follow_camera(
+    characters: Query<&Transform, With<Character>>,
+    mut cameras: Query<&mut OrbitCamera>,
+) {
+    let Some(transform) = characters.iter().next() else {
+        return;
+    };
+    for mut orbit in &mut cameras {
+        orbit.target = transform.translation + Vec3::Y * 0.5;
+    }
+}
+
+/// Порядок систем лисы в шаге логики: анимация → ввод в контроллер → физика → камера.
+pub fn add_systems(app: &mut App) {
+    app.add_systems(
+        Stage::FixedUpdate,
+        (
+            move_character
+                .after(AnimationSystems)
+                .before(PhysicsSystems),
+            follow_camera.after(PhysicsSystems),
+        ),
+    )
+    .add_systems(Stage::Update, attach_body);
+}
+
+/// Команда консоли `walk <x> <z> [run]` — лиса идёт в направлении мира (x, z), `walk` без
+/// аргументов — снова клавиши. Для проверки сцены без окна: `console.exec=walk 0 -1`.
+pub fn walk_command() -> ConsoleCommand {
+    ConsoleCommand::new(
+        "walk",
+        "Лиса в сцене character идёт в направлении (x, z); без аргументов — клавиши",
+        |world, args| {
+            let scripted = match args {
+                [] => None,
+                [x, z, rest @ ..] => {
+                    let number =
+                        |v: &String| v.parse::<f32>().map_err(|_| format!("«{v}» — не число"));
+                    let direction = Vec3::new(number(x)?, 0.0, number(z)?).normalize_or_zero();
+                    Some((direction, rest.first().is_some_and(|r| r == "run")))
+                }
+                _ => return Err("использование: walk [x z [run]]".to_owned()),
+            };
+            let mut characters = world.query::<&mut Character>();
+            let mut count = 0;
+            for mut character in characters.iter_mut(world) {
+                character.scripted = scripted;
+                count += 1;
+            }
+            if count == 0 {
+                return Err("лисы нет (она только в сцене character)".to_owned());
+            }
+            Ok(match scripted {
+                Some((d, run)) => format!(
+                    "лиса идёт: ({:.2}, {:.2}){}",
+                    d.x,
+                    d.z,
+                    if run { ", бегом" } else { "" }
+                ),
+                None => "лиса слушает клавиши".to_owned(),
+            })
+        },
+    )
+    .with_usage("walk [x z [run]]")
 }

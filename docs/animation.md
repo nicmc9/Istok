@@ -106,15 +106,38 @@ fn control(mut q: Query<(&mut Animator, &Character)>) {
 
 ## 5. Движение
 
-Анимация сама персонажа не двигает: клипы снимают «на месте». Игра сдвигает `Transform` со
-скоростью из шага 4 и держит высоту тела по земле (луч вниз); отдельные ноги доводит IK (шаг 6).
+Анимация сама персонажа не двигает: клипы снимают «на месте». Персонаж — кинематическое тело
+с капсулой и контроллером: игра отдаёт ему скорость из шага 4, контроллер обходит стены, шагает
+на ступени, держится земли и падает. Отдельные ноги доводит IK (шаг 6).
+
+```rust
+commands.entity(hero).insert((
+    // Капсула ростом 1.8 м, ноги в начале координат
+    Collider::capsule(0.6, 0.3).with_offset(Vec3::Y * 0.9),
+    CharacterController { step_height: 0.3, ..default() },
+));
+
+// Шаг логики: .after(AnimationSystems).before(PhysicsSystems)
+controller.velocity = forward * speed;
+if jump && state.grounded { controller.jump(5.0); }
+// В граф — фактическая скорость (`CharacterState::velocity`): у стены лапы не бегут на месте
+animator.set_float("speed", state.velocity.length());
+```
+
+Пример — `apps/sandbox/src/character.rs`. Коллайдер масштабируется вместе с `Transform`: у модели,
+вписанной в рост, капсула задаётся в единицах модели. Без физики (`physics.enabled=false`)
+двигайте `Transform` сами.
 
 Если в клипах есть движение корня (root motion), оно может вести персонажа само:
 
 ```rust
 player.set_root_motion(Some(RootMotion::new("mixamorig:Hips")));          // двигать Transform
-player.set_root_motion(Some(RootMotion::new("mixamorig:Hips").manual())); // только посчитать —
-// player.root_delta() отдать контроллеру персонажа или физике
+player.set_root_motion(Some(RootMotion::new("mixamorig:Hips").manual())); // только посчитать
+// Ручной режим — через контроллер, чтобы корень не проходил сквозь стены:
+if let Some((offset, turn)) = player.root_delta() {
+    controller.translate(transform.rotation * (offset * transform.scale));
+    transform.rotation *= turn;
+}
 ```
 
 ## 6. Ноги и взгляд (IK)

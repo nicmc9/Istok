@@ -1,81 +1,13 @@
 //! Физика через App: настоящие системы фасада, бэкенд rapier, фиксированный шаг.
 
-use engine_core::{App, CVarSource, CVars, FixedTime};
-use engine_ecs::prelude::*;
+mod common;
+
+use common::{Collisions, Sim};
 use engine_math::Vec3;
-use engine_physics::{Collider, CollisionEvent, Impulse, Physics, RigidBody, Velocity};
-use engine_physics_rapier::RapierPhysicsPlugin;
-use engine_platform::Instant;
+use engine_physics::{
+    Collider, CollisionEvent, CollisionGroups, Impulse, Physics, RayFilter, RigidBody, Velocity,
+};
 use engine_scene::Transform;
-
-/// События столкновений, накопленные за все кадры теста.
-#[derive(Resource, Default)]
-struct Collisions(Vec<CollisionEvent>);
-
-fn collect(mut reader: MessageReader<CollisionEvent>, mut all: ResMut<Collisions>) {
-    all.0.extend(reader.read().copied());
-}
-
-struct Sim {
-    app: App,
-    now: Instant,
-}
-
-impl Sim {
-    fn new() -> Self {
-        let mut app = App::new();
-        // Плагин читает CVar при добавлении: без этого мир не создаётся
-        app.world_mut()
-            .resource_mut::<CVars>()
-            .set("physics.enabled", "true", CVarSource::LaunchArguments)
-            .unwrap();
-        app.add_plugin(RapierPhysicsPlugin)
-            .init_resource::<Collisions>()
-            .add_systems(engine_core::Stage::Update, collect);
-        let now = Instant::now();
-        app.update_at(now); // первый кадр: запуск, шагов нет
-        Self { app, now }
-    }
-
-    /// Продвинуть время на `seconds` кадрами по одному шагу.
-    fn run(&mut self, seconds: f32) {
-        let step = self.app.world().resource::<FixedTime>().step();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // секунды теста
-        let steps = (seconds / step.as_secs_f32()).ceil() as u32;
-        for _ in 0..steps {
-            self.now += step;
-            self.app.update_at(self.now);
-        }
-    }
-
-    fn world(&mut self) -> &mut World {
-        self.app.world_mut()
-    }
-
-    fn ground(&mut self) -> Entity {
-        self.world()
-            .spawn((
-                RigidBody::Fixed,
-                Collider::cuboid(Vec3::new(10.0, 0.5, 10.0)),
-                Transform::from_xyz(0.0, -0.5, 0.0),
-            ))
-            .id()
-    }
-
-    fn ball(&mut self, height: f32) -> Entity {
-        self.world()
-            .spawn((
-                RigidBody::Dynamic,
-                Collider::ball(0.5),
-                Transform::from_xyz(0.0, height, 0.0),
-            ))
-            .id()
-    }
-
-    fn position(&mut self, entity: Entity) -> Vec3 {
-        self.world().get::<Transform>(entity).unwrap().translation
-    }
-}
 
 #[test]
 fn ball_falls_and_rests_on_ground() {
@@ -190,6 +122,89 @@ fn kinematic_platform_pushes_ball() {
     assert!(
         sim.position(ball).x > 1.5,
         "шар вытолкнут: {}",
+        sim.position(ball)
+    );
+}
+
+#[test]
+fn collision_groups_filter_bodies_and_rays() {
+    const WORLD: u32 = 1;
+    const GHOST: u32 = 2;
+    const PROPS: u32 = 4;
+    let mut sim = Sim::new();
+    let ground = sim.ground();
+    sim.world()
+        .entity_mut(ground)
+        .insert(CollisionGroups::new(WORLD, u32::MAX));
+    // Призрак не сталкивается с миром: проваливается сквозь землю
+    let ghost = sim.ball(1.0);
+    sim.world()
+        .entity_mut(ghost)
+        .insert(CollisionGroups::new(GHOST, !WORLD));
+    // Тело без групп — во всех группах: лучу «только мир» шар нужно вывести из мира явно
+    let ball = sim.ball(1.0);
+    sim.world()
+        .get_mut::<Transform>(ball)
+        .unwrap()
+        .translation
+        .x = 3.0;
+    sim.world()
+        .entity_mut(ball)
+        .insert(CollisionGroups::new(PROPS, u32::MAX));
+    sim.run(2.0);
+    assert!(
+        sim.position(ghost).y < -2.0,
+        "призрак провалился: {}",
+        sim.position(ghost)
+    );
+    assert!(
+        (sim.position(ball).y - 0.5).abs() < 0.02,
+        "обычный шар лежит"
+    );
+
+    // Луч только по миру не видит шар над землёй, обычный — видит
+    sim.world().resource_mut::<engine_physics::Gravity>().0 = Vec3::ZERO;
+    sim.world().get_mut::<Transform>(ball).unwrap().translation = Vec3::new(3.0, 2.0, 0.0);
+    sim.run(0.05);
+    let physics = sim.world().resource::<Physics>();
+    let down = |filter: &RayFilter| {
+        physics
+            .raycast_filtered(Vec3::new(3.0, 5.0, 0.0), -Vec3::Y, 10.0, filter)
+            .map(|hit| hit.entity)
+    };
+    assert_eq!(down(&RayFilter::default()), Some(ball));
+    assert_eq!(down(&RayFilter::groups(WORLD)), Some(ground));
+
+    // Снятые группы: призрак снова сталкивается со всеми
+    sim.world().entity_mut(ghost).remove::<CollisionGroups>();
+    sim.world().get_mut::<Transform>(ghost).unwrap().translation = Vec3::new(-3.0, 1.0, 0.0);
+    sim.world().resource_mut::<engine_physics::Gravity>().0 = Vec3::new(0.0, -9.81, 0.0);
+    sim.world().get_mut::<Velocity>(ghost).unwrap().linear = Vec3::ZERO;
+    sim.run(2.0);
+    assert!(
+        (sim.position(ghost).y - 0.5).abs() < 0.02,
+        "призрак лежит: {}",
+        sim.position(ghost)
+    );
+}
+
+#[test]
+fn collider_offset_moves_shape() {
+    let mut sim = Sim::new();
+    sim.ground();
+    // Шар над началом координат тела: тело ложится на 1 м ниже центра шара
+    let ball = sim
+        .world()
+        .spawn((
+            RigidBody::Dynamic,
+            Collider::ball(0.5).with_offset(Vec3::Y),
+            Transform::from_xyz(0.0, 3.0, 0.0),
+        ))
+        .id();
+    sim.run(3.0);
+    assert!(
+        (sim.position(ball).y + 0.5).abs() < 0.03,
+        "{}",
         sim.position(ball)
     );
 }
