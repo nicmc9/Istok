@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use engine_assets::AssetId;
 use engine_ecs::prelude::*;
 
-use crate::AudioClip;
+use crate::{AudioClip, AudioEffects, Bus, BusEffects};
 
 /// Идентификатор проигрываемого звука, выдаёт бэкенд.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +30,8 @@ pub struct SoundParams {
 pub struct PlayMode {
     pub looped: bool,
     pub stream: bool,
+    /// Шина: через её эффекты идёт звук (Б-17).
+    pub bus: Bus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,10 @@ pub trait AudioBackend: 'static {
     fn state(&self, sound: SoundId) -> SoundState;
     /// Клип изменился или выгружен — выбросить его декодированную копию, если есть.
     fn forget_clip(&mut self, clip: AssetId<AudioClip>);
+    /// Эффекты шины (Б-17). Бэкенд без эффектов их пропускает — звук идёт как есть.
+    fn set_bus_effects(&mut self, bus: Bus, effects: &BusEffects) {
+        let _ = (bus, effects);
+    }
 }
 
 /// Создание бэкенда: вызывается при разблокировке звука.
@@ -85,6 +91,8 @@ pub struct AudioOutput {
     /// Создание бэкенда не удалось (нет устройства) — больше не пытаться.
     pub(crate) failed: bool,
     pub(crate) voices: HashMap<Entity, Voice>,
+    /// Эффекты шин, переданные бэкенду; `None` — ещё не передавались.
+    pub(crate) effects: Option<AudioEffects>,
 }
 
 impl AudioOutput {
@@ -94,6 +102,7 @@ impl AudioOutput {
             backend: None,
             failed: false,
             voices: HashMap::new(),
+            effects: None,
         }
     }
 

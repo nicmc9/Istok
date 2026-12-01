@@ -7,12 +7,15 @@
 //!   3D-источников считает фасад, бэкенду уходят готовые значения.
 //! - CVar: `audio.enabled` — открыть устройство (по умолчанию нет), `audio.volume`,
 //!   `audio.music_volume`, `audio.sfx_volume`, `audio.mute`.
+//! - Эффекты шин (Б-17): реверб, фильтры низких и высоких частот — [`AudioEffects`] или
+//!   CVar `audio.sfx_*` / `audio.music_*`.
 //! - На Web звук запускается после первого жеста пользователя (политика браузеров);
 //!   без звукового устройства — ошибка в лог, остальное работает.
 
 mod backend;
 mod clip;
 mod components;
+mod effects;
 mod systems;
 
 use engine_assets::AssetAppExt;
@@ -24,6 +27,11 @@ pub use backend::{
 };
 pub use clip::{AudioClip, AudioClipLoader};
 pub use components::{AudioListener, AudioPlayer, Bus, Spatial};
+pub use effects::{
+    AUDIO_MUSIC_HIGHPASS, AUDIO_MUSIC_LOWPASS, AUDIO_MUSIC_REVERB, AUDIO_MUSIC_ROOM,
+    AUDIO_SFX_HIGHPASS, AUDIO_SFX_LOWPASS, AUDIO_SFX_REVERB, AUDIO_SFX_ROOM, AudioEffects,
+    BusEffects,
+};
 
 pub static AUDIO_ENABLED: CVar<bool> = CVar::new(
     "audio.enabled",
@@ -58,12 +66,17 @@ impl Plugin for AudioPlugin {
             app.world().contains_non_send::<AudioOutput>(),
             "AudioPlugin требует бэкенд: добавьте плагин бэкенда (например, KiraAudioPlugin)"
         );
+        for cvar in effects::CVARS {
+            app.register_cvar(cvar);
+        }
         app.register_type::<AudioPlayer>()
             .register_type::<AudioListener>()
             .register_cvar(&AUDIO_VOLUME)
             .register_cvar(&AUDIO_MUSIC_VOLUME)
             .register_cvar(&AUDIO_SFX_VOLUME)
             .register_cvar(&AUDIO_MUTE)
+            .register_type::<AudioEffects>()
+            .init_resource::<AudioEffects>()
             .register_loader(AudioClipLoader)
             .init_resource::<AudioStats>()
             .add_systems(
@@ -71,6 +84,7 @@ impl Plugin for AudioPlugin {
                 (
                     systems::unlock,
                     systems::forget_clips,
+                    effects::apply_effects,
                     systems::update_players,
                 )
                     .chain()

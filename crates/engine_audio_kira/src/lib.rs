@@ -9,6 +9,8 @@
 //!   счётчик ссылок на те же отсчёты).
 //! - Музыка (`stream`) декодируется по ходу воспроизведения в потоке kira. На Web потоков нет —
 //!   там клип декодируется целиком.
+//! - Шины — подтреки kira с цепочкой эффектов (Б-17): фильтр высоких частот → фильтр низких →
+//!   реверб. Выключенный эффект — `mix = 0`: цепочка есть всегда, звук идёт как есть.
 //! - Типы kira наружу не выходят.
 
 use std::collections::HashMap;
@@ -17,13 +19,16 @@ use std::time::Duration;
 
 use engine_assets::AssetId;
 use engine_audio::{
-    AUDIO_ENABLED, AudioBackend, AudioClip, AudioOutput, AudioPlugin, PlayMode, SoundId,
-    SoundParams, SoundState,
+    AUDIO_ENABLED, AudioBackend, AudioClip, AudioOutput, AudioPlugin, Bus, BusEffects, PlayMode,
+    SoundId, SoundParams, SoundState,
 };
 use engine_core::{App, Plugin};
+use kira::effect::filter::{FilterBuilder, FilterHandle, FilterMode};
+use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels, Tween};
+use kira::track::{TrackBuilder, TrackHandle};
+use kira::{AudioManager, AudioManagerSettings, Decibels, Mix, Tween};
 
 /// Подключает звук с бэкендом kira. Требует `AssetPlugin`.
 #[derive(Debug, Default)]
@@ -72,9 +77,74 @@ macro_rules! with_handle {
     };
 }
 
+/// Плавность смены параметров эффекта: резкий скачок фильтра слышен щелчком.
+const EFFECT_TWEEN: Tween = Tween {
+    start_time: kira::StartTime::Immediate,
+    duration: Duration::from_millis(50),
+    easing: kira::Easing::Linear,
+};
+/// Срез выключенного фильтра: за пределами слышимого.
+const OPEN_LOW_PASS: f64 = 20_000.0;
+const OPEN_HIGH_PASS: f64 = 10.0;
+
+/// Трек шины и его эффекты.
+struct BusTrack {
+    track: TrackHandle,
+    high_pass: FilterHandle,
+    low_pass: FilterHandle,
+    reverb: ReverbHandle,
+}
+
+impl BusTrack {
+    fn new<B: kira::backend::Backend>(manager: &mut AudioManager<B>) -> Result<Self, String> {
+        let mut builder = TrackBuilder::new().sound_capacity(MAX_SOUNDS);
+        let high_pass = builder.add_effect(
+            FilterBuilder::new()
+                .mode(FilterMode::HighPass)
+                .cutoff(OPEN_HIGH_PASS)
+                .mix(Mix::DRY),
+        );
+        let low_pass = builder.add_effect(
+            FilterBuilder::new()
+                .mode(FilterMode::LowPass)
+                .cutoff(OPEN_LOW_PASS)
+                .mix(Mix::DRY),
+        );
+        let reverb = builder.add_effect(ReverbBuilder::new().mix(Mix::DRY));
+        let track = manager
+            .add_sub_track(builder)
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            track,
+            high_pass,
+            low_pass,
+            reverb,
+        })
+    }
+
+    fn set(&mut self, effects: &BusEffects) {
+        // Выключенный фильтр — «сухой» сигнал и срез за пределами слышимого: включение
+        // начинается без скачка
+        let filter = |handle: &mut FilterHandle, hz: f32, open: f64| {
+            let on = hz > 0.0;
+            handle.set_cutoff(if on { f64::from(hz) } else { open }, EFFECT_TWEEN);
+            handle.set_mix(if on { Mix::WET } else { Mix::DRY }, EFFECT_TWEEN);
+        };
+        filter(&mut self.high_pass, effects.high_pass, OPEN_HIGH_PASS);
+        filter(&mut self.low_pass, effects.low_pass, OPEN_LOW_PASS);
+        // Обратная связь 1.0 — бесконечный хвост: держим чуть меньше
+        self.reverb
+            .set_feedback(f64::from(effects.room.clamp(0.0, 0.98)), EFFECT_TWEEN);
+        self.reverb
+            .set_mix(Mix(effects.reverb.clamp(0.0, 1.0)), EFFECT_TWEEN);
+    }
+}
+
 /// Бэкенд на kira. Параметр `B` — вывод kira: `cpal` в приложении, `MockBackend` в тестах.
 pub struct KiraBackend<B: kira::backend::Backend> {
     manager: AudioManager<B>,
+    /// Шины: эффекты и музыка.
+    tracks: [BusTrack; 2],
     /// Декодированные клипы.
     decoded: HashMap<AssetId<AudioClip>, StaticSoundData>,
     sounds: HashMap<SoundId, Handle>,
@@ -94,10 +164,12 @@ where
             main_track_builder: kira::track::MainTrackBuilder::new().sound_capacity(MAX_SOUNDS),
             ..AudioManagerSettings::default()
         };
-        let manager =
+        let mut manager =
             AudioManager::<B>::new(settings).map_err(|error: B::Error| format!("{error:?}"))?;
+        let tracks = [BusTrack::new(&mut manager)?, BusTrack::new(&mut manager)?];
         Ok(Self {
             manager,
+            tracks,
             decoded: HashMap::new(),
             sounds: HashMap::new(),
             next_id: 0,
@@ -121,6 +193,19 @@ where
 }
 
 impl<B: kira::backend::Backend> KiraBackend<B> {
+    /// Доступ к выводу kira — для тестов (`MockBackend`, свой вывод).
+    pub fn manager_mut(&mut self) -> &mut AudioManager<B> {
+        &mut self.manager
+    }
+
+    fn track(&mut self, bus: Bus) -> &mut TrackHandle {
+        let index = match bus {
+            Bus::Effects => 0,
+            Bus::Music => 1,
+        };
+        &mut self.tracks[index].track
+    }
+
     /// Запомнить хэндл звука под новым id.
     fn register(&mut self, handle: Handle) -> SoundId {
         let id = SoundId(self.next_id);
@@ -169,7 +254,7 @@ where
             sound = sound.loop_region(..);
         }
         let handle = self
-            .manager
+            .track(mode.bus)
             .play(sound)
             .map_err(|error| error.to_string())?;
         Ok(self.register(Handle::Static(handle)))
@@ -213,6 +298,14 @@ where
     fn forget_clip(&mut self, clip: AssetId<AudioClip>) {
         self.decoded.remove(&clip);
     }
+
+    fn set_bus_effects(&mut self, bus: Bus, effects: &BusEffects) {
+        let index = match bus {
+            Bus::Effects => 0,
+            Bus::Music => 1,
+        };
+        self.tracks[index].set(effects);
+    }
 }
 
 impl<B: kira::backend::Backend> KiraBackend<B>
@@ -237,7 +330,7 @@ where
             sound = sound.loop_region(..);
         }
         let handle = self
-            .manager
+            .track(mode.bus)
             .play(sound)
             .map_err(|error| error.to_string())?;
         Ok(Handle::Stream(handle))

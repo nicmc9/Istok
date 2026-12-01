@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use engine_assets::{AssetId, AssetPlugin, Assets};
 use engine_audio::{
-    AUDIO_SFX_VOLUME, AudioBackend, AudioClip, AudioOutput, AudioPlayer, AudioPlugin, AudioStats,
-    PlayMode, SoundId, SoundParams, SoundState, Spatial,
+    AUDIO_SFX_VOLUME, AudioBackend, AudioClip, AudioEffects, AudioOutput, AudioPlayer, AudioPlugin,
+    AudioStats, Bus, BusEffects, PlayMode, SoundId, SoundParams, SoundState, Spatial,
 };
-use engine_core::App;
+use engine_core::{App, CVarSource, CVars};
 use engine_math::Vec3;
 use engine_scene::{Camera, ScenePlugin, Transform};
 
@@ -21,6 +21,7 @@ struct Log {
     stopped: Vec<SoundId>,
     /// Звуки, которые «доиграли».
     finished: Vec<SoundId>,
+    effects: Vec<(Bus, BusEffects)>,
 }
 
 struct Fake(Rc<RefCell<Log>>);
@@ -57,6 +58,9 @@ impl AudioBackend for Fake {
         }
     }
     fn forget_clip(&mut self, _: AssetId<AudioClip>) {}
+    fn set_bus_effects(&mut self, bus: Bus, effects: &BusEffects) {
+        self.0.borrow_mut().effects.push((bus, *effects));
+    }
 }
 
 fn app(device: bool) -> (App, Rc<RefCell<Log>>) {
@@ -193,4 +197,54 @@ fn without_device_everything_still_works() {
     }
     let stats = *app.world().resource::<AudioStats>();
     assert!(!stats.started && stats.playing == 0);
+}
+
+#[test]
+fn bus_effects_reach_backend_from_code_and_cvars() {
+    let (mut app, log) = app(true);
+    // Первый кадр: бэкенд получил эффекты шин (без эффектов)
+    assert_eq!(log.borrow().effects.len(), 2);
+    assert!(
+        log.borrow()
+            .effects
+            .iter()
+            .all(|(_, e)| *e == BusEffects::default())
+    );
+
+    // Из кода: только изменённое уходит, один раз
+    app.world_mut()
+        .resource_mut::<AudioEffects>()
+        .music
+        .low_pass = 500.0;
+    app.update();
+    app.update();
+    let effects = log.borrow().effects.clone();
+    assert_eq!(effects.len(), 4, "изменение — одна пара вызовов");
+    assert_eq!(effects[3].0, Bus::Music);
+    assert_eq!(effects[3].1.low_pass, 500.0);
+
+    // Из консоли: CVar переписывает ресурс
+    app.world_mut()
+        .resource_mut::<CVars>()
+        .set("audio.sfx_reverb", "0.4", CVarSource::Console)
+        .unwrap();
+    app.update();
+    let resource = *app.world().resource::<AudioEffects>();
+    assert_eq!(resource.sfx.reverb, 0.4);
+    assert_eq!(
+        log.borrow().effects.last().unwrap().1.reverb,
+        0.0,
+        "последней — музыка"
+    );
+    let sfx = log
+        .borrow()
+        .effects
+        .iter()
+        .rev()
+        .find(|(b, _)| *b == Bus::Effects)
+        .unwrap()
+        .1;
+    assert_eq!(sfx.reverb, 0.4);
+    // Остальное, выставленное кодом, CVar не трогает
+    assert_eq!(resource.music.low_pass, 500.0);
 }

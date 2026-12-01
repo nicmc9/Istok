@@ -153,6 +153,7 @@ pub(crate) fn update_players(
                 let mode = PlayMode {
                     looped: player.looped,
                     stream: player.stream,
+                    bus: player.bus,
                 };
                 match backend.play(player.clip.id(), data, mode, params) {
                     Ok(sound) => {

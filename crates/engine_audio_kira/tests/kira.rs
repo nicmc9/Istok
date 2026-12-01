@@ -2,7 +2,7 @@
 //! параметры, остановка. Работает и в CI без звуковой карты.
 
 use engine_assets::{AssetAppExt, AssetId, AssetPlugin, Assets, Bytes, Handle};
-use engine_audio::{AudioBackend, AudioClip, AudioOutput, PlayMode, SoundParams, SoundState};
+use engine_audio::{AudioBackend, AudioClip, AudioOutput, Bus, PlayMode, SoundParams, SoundState};
 use engine_audio_kira::{KiraAudioPlugin, KiraBackend};
 use engine_core::App;
 use kira::backend::mock::MockBackend;
@@ -52,6 +52,7 @@ fn plays_static_and_streamed_clips() {
     let once = PlayMode {
         looped: false,
         stream: false,
+        bus: Bus::Effects,
     };
     let a = backend.play(id, &bounce, once, PARAMS).unwrap();
     // Второй раз — из кеша декодированных
@@ -62,6 +63,7 @@ fn plays_static_and_streamed_clips() {
     let music = PlayMode {
         looped: true,
         stream: true,
+        bus: Bus::Music,
     };
     let m = backend
         .play(handles[1].id(), &clip("ambient_loop.wav"), music, PARAMS)
@@ -94,6 +96,7 @@ fn broken_file_is_an_error() {
     let mode = PlayMode {
         looped: false,
         stream: false,
+        bus: Bus::Effects,
     };
     assert!(
         backend
