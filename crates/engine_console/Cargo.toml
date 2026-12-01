@@ -13,5 +13,6 @@ workspace = true
 engine_core = { workspace = true }
 engine_ecs = { workspace = true }
 engine_input = { workspace = true }
+engine_platform = { workspace = true }
 engine_render = { workspace = true }
 tracing = { workspace = true }

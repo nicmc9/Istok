@@ -611,15 +611,23 @@ impl Renderer {
     }
 
     /// Рисует кадр. `false` — кадр не нарисован (не готово, окно скрыто и т.п.).
+    /// Взять последний опубликованный снимок кадра. Вызывать **до** `process_commands`:
+    /// логика шлёт команды (новые меши, атлас шрифта интерфейса) раньше, чем публикует
+    /// снимок, который на них ссылается, — тогда к разбору команд всё нужное снимку уже в
+    /// очереди. В обратном порядке снимок мог обогнать команды, и кадр рисовался без
+    /// ресурсов (`Missing texture` у egui в первых кадрах на Android).
+    pub fn latch_snapshot(&mut self) {
+        self.snapshots.take();
+        self.stats
+            .snapshots_skipped
+            .store(self.snapshots.skipped(), Ordering::Relaxed);
+    }
+
     pub fn render_frame(&mut self) -> bool {
         if !self.can_render() {
             return false;
         }
         let _zone = tracing::trace_span!("render_frame").entered();
-        self.snapshots.take();
-        self.stats
-            .snapshots_skipped
-            .store(self.snapshots.skipped(), Ordering::Relaxed);
 
         // [Rust] Выше проверено, что всё есть, но компилятор об этом не знает:
         // `let ... else` достаёт значения или выходит из функции.

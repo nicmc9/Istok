@@ -364,6 +364,8 @@ fn spawn_render_thread(mut renderer: Renderer) -> std::thread::JoinHandle<()> {
                 if renderer.is_idle() && renderer.wait_command() == Flow::Exit {
                     break;
                 }
+                // Снимок — до команд: см. `latch_snapshot`
+                renderer.latch_snapshot();
                 if renderer.process_commands() == Flow::Exit {
                     break;
                 }
@@ -494,6 +496,7 @@ impl RenderFrontend {
 #[cfg_attr(target_arch = "wasm32", allow(irrefutable_let_patterns))]
 fn render_inline(mut frontend: NonSendMut<RenderFrontend>) {
     if let Backend::Inline(renderer) = &mut frontend.backend {
+        renderer.latch_snapshot();
         renderer.process_commands();
         renderer.poll_init();
         renderer.render_frame();

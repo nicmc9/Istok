@@ -15,6 +15,8 @@ pub(crate) struct AppRunner {
     next_frame: Option<Instant>,
     /// Версия `window.safe_area`, о которой уже предупредили (см. `refresh_safe_area`).
     safe_area_warned: u64,
+    /// Экранная клавиатура показана.
+    text_input_shown: bool,
 }
 
 impl AppRunner {
@@ -23,6 +25,7 @@ impl AppRunner {
             app,
             next_frame: None,
             safe_area_warned: 0,
+            text_input_shown: false,
         }
     }
 
@@ -77,7 +80,9 @@ impl PlatformHandler for AppRunner {
     fn update(&mut self) -> NextUpdate {
         // Главный поток, до систем кадра: см. refresh_safe_area
         crate::window::refresh_safe_area(self.app.world_mut(), &mut self.safe_area_warned);
+        crate::window::poll_text_input(self.app.world_mut());
         self.app.update_at(Instant::now());
+        crate::window::sync_text_input(self.app.world_mut(), &mut self.text_input_shown);
         engine_platform::profiling::frame_mark();
         if self.exit_requested() {
             return NextUpdate::Exit;
@@ -98,7 +103,9 @@ impl PlatformHandler for AppRunner {
         }
         // Главный поток, до систем кадра: см. refresh_safe_area
         crate::window::refresh_safe_area(self.app.world_mut(), &mut self.safe_area_warned);
+        crate::window::poll_text_input(self.app.world_mut());
         self.app.update_at(now);
+        crate::window::sync_text_input(self.app.world_mut(), &mut self.text_input_shown);
         engine_platform::profiling::frame_mark();
         if self.exit_requested() {
             return NextUpdate::Exit;

@@ -251,6 +251,7 @@ mod tests {
                 left: 40,
                 ..SafeArea::default()
             },
+            ..Window::default()
         };
         // Стик: центр в (40 + 100·2, 500 − 100·2) = (240, 300) px, радиус 100 px
         app.world_mut().spawn(TouchStick::new(

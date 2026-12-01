@@ -35,6 +35,15 @@ Android: Android SDK (platform 36; build-tools AGP докачает сам), NDK
 приложение падает при запуске. Отступы системных панелей (приложение рисуется от края до края,
 `targetSdk` 36) движок читает через JNI — `engine_platform/src/android_insets.rs`.
 
+**Activity приложения — договор с движком.** Экранная клавиатура (Б-19): `MainActivity` копирует
+состояние поля ввода в статические поля `istokImeText`, `istokImeEnters`, `istokImeVisible`, движок
+читает их через JNI (`engine_platform/src/android_text.rs`). Своя Activity — с теми же полями и
+переопределениями (`stateChanged`, `onEditorAction`, `onSoftwareKeyboardVisibilityChanged`); без
+них клавиатура показывается, но текст не доходит (одно предупреждение в логе).
+
+**Консоль на телефоне:** `debug.console = true` в `engine.toml` или кнопка в «Статистике»; логи —
+в её журнале (`console.logs = "info"` — подробнее, по умолчанию `warn`).
+
 ## Платформы
 
 | Платформа | Команда | Логи |

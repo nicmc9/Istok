@@ -86,6 +86,31 @@ impl PlatformWindow {
     pub fn request_redraw(&self) {
         self.inner.request_redraw();
     }
+
+    /// Показать или спрятать экранную клавиатуру (Б-19). На desktop и Web ничего не делает:
+    /// там клавиатура физическая, а включённый IME у winit сменил бы путь текста.
+    // [Rust] На desktop параметр не нужен — отсюда `allow`
+    #[cfg_attr(
+        not(any(target_os = "ios", target_os = "android")),
+        allow(clippy::unused_self, unused_variables)
+    )]
+    pub fn set_text_input(&self, visible: bool) {
+        #[cfg(target_os = "android")]
+        crate::android_text::set_visible(visible);
+        #[cfg(target_os = "ios")]
+        self.inner.set_ime_allowed(visible);
+    }
+
+    /// Текст, набранный на экранной клавиатуре с прошлого кадра, — событиями ввода. Нужен
+    /// на Android: там `winit` текст клавиатуры не передаёт (см. `android_text`).
+    #[cfg_attr(
+        not(target_os = "android"),
+        allow(clippy::unused_self, unused_variables)
+    )]
+    pub fn poll_text_input(&self, emit: &mut dyn FnMut(crate::InputEvent)) {
+        #[cfg(target_os = "android")]
+        crate::android_text::poll(emit);
+    }
 }
 
 // [Rust] Реализация чужого трейта для своего типа — так тип «подключается» к внешнему API.

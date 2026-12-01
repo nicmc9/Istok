@@ -203,9 +203,18 @@ fn translate(event: InputEvent, ppp: f32, state: &mut UiInputState, out: &mut Ve
 }
 
 /// Конец прохода egui: геометрия — в снимок кадра, текстуры — командой. Стадия `Extract`.
-pub(crate) fn ui_end(ui: Res<Ui>, mut frontend: NonSendMut<RenderFrontend>) {
+/// Поле ввода в фокусе — запрос экранной клавиатуры (`Window::text_input`, Б-19).
+pub(crate) fn ui_end(
+    ui: Res<Ui>,
+    mut window: ResMut<Window>,
+    mut frontend: NonSendMut<RenderFrontend>,
+) {
     let _zone = tracing::trace_span!("ui_end").entered();
     let output = ui.ctx.end_pass();
+    let text_input = output.platform_output.ime.is_some();
+    if window.text_input != text_input {
+        window.text_input = text_input;
+    }
     if !output.textures_delta.set.is_empty() || !output.textures_delta.free.is_empty() {
         frontend.send(RenderCommand::UiTextures(Box::new(
             crate::command::UiTextures(output.textures_delta),

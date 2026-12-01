@@ -9,8 +9,12 @@
 //!
 //! Логи сторонних библиотек, которые пишут через крейт `log` (`wgpu`, `winit`), автоматически
 //! перенаправляются в `tracing`.
+//!
+//! Последние записи (под тем же фильтром) копятся в кольцевом буфере — их показывает
+//! консоль движка (Б-19): на телефоне без компьютера logcat и Xcode не посмотреть.
 
-use std::sync::OnceLock;
+use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -18,8 +22,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
 /// Фильтр по умолчанию. Шумные библиотеки — только предупреждения.
 /// Синтаксис: `уровень,модуль=уровень,...` (как переменная `RUST_LOG`).
-pub const DEFAULT_LOG_FILTER: &str =
-    "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,bevy_ecs=warn,winit=warn";
+pub const DEFAULT_LOG_FILTER: &str = "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,bevy_ecs=warn,winit=warn,winit::platform_impl::android=error";
 
 // Ручка для замены фильтра на лету (из CVar `log.filter` или консоли).
 // [Rust] `OnceLock` — глобальная переменная, которая инициализируется один раз и потом
@@ -50,7 +53,8 @@ fn install() -> reload::Handle<EnvFilter, Registry> {
     // [Rust] Подписчик собирается из слоёв (layer), как конвейер: каждый слой получает
     // события и решает, что с ними делать. Фильтр здесь стоит только на выводе логов —
     // профайлер (если включён) видит все зоны, независимо от уровня логов.
-    let subscriber = tracing_subscriber::registry().with(output_layer().with_filter(filter));
+    let subscriber =
+        tracing_subscriber::registry().with(output_layer().and_then(TailLayer).with_filter(filter));
     #[cfg(feature = "profiling")]
     let subscriber = subscriber.with(crate::profiling::layer());
 
@@ -97,6 +101,124 @@ fn output_layer() -> impl Layer<Registry> + Send + Sync {
         .with_writer(tracing_web::MakeWebConsoleWriter::new())
         .with_ansi(false)
         .without_time()
+}
+
+/// Уровень записи лога.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+impl From<tracing::Level> for LogLevel {
+    fn from(level: tracing::Level) -> Self {
+        match level {
+            tracing::Level::ERROR => Self::Error,
+            tracing::Level::WARN => Self::Warn,
+            tracing::Level::INFO => Self::Info,
+            tracing::Level::DEBUG => Self::Debug,
+            tracing::Level::TRACE => Self::Trace,
+        }
+    }
+}
+
+/// Запись лога для показа в приложении.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRecord {
+    pub level: LogLevel,
+    /// Модуль: `engine_render::renderer`.
+    pub target: String,
+    pub message: String,
+}
+
+/// Сколько последних записей хранится.
+const TAIL_CAPACITY: usize = 500;
+
+/// Последние записи и номер следующей.
+static TAIL: Mutex<(VecDeque<LogRecord>, u64)> = Mutex::new((VecDeque::new(), 0));
+
+/// Записи с номера `since` (номер следующей после последней прочитанной) — в `out`.
+/// Возвращает номер, с которого читать в следующий раз. Записи старше буфера потеряны.
+pub fn log_tail(since: u64, out: &mut Vec<LogRecord>) -> u64 {
+    let tail = TAIL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (records, next) = (&tail.0, tail.1);
+    let first = next - records.len() as u64;
+    let skip = usize::try_from(since.saturating_sub(first)).unwrap_or(usize::MAX);
+    out.extend(records.iter().skip(skip).cloned());
+    next
+}
+
+/// Слой `tracing`: копия записи в [`TAIL`].
+struct TailLayer;
+
+impl<S: tracing::Subscriber> Layer<S> for TailLayer {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut message = MessageVisitor::default();
+        event.record(&mut message);
+        let record = LogRecord {
+            level: (*event.metadata().level()).into(),
+            // У записей из крейта `log` (мост) модуль — в поле `log.target`
+            target: message
+                .log_target
+                .unwrap_or_else(|| event.metadata().target().to_owned()),
+            message: message.text,
+        };
+        let mut tail = TAIL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tail.0.len() == TAIL_CAPACITY {
+            tail.0.pop_front();
+        }
+        tail.0.push_back(record);
+        tail.1 += 1;
+    }
+}
+
+/// Текст записи: поле `message` и остальные поля как `имя=значение`. Служебные поля моста
+/// `log` → `tracing` (`log.target`, `log.file`…) в текст не идут.
+#[derive(Default)]
+struct MessageVisitor {
+    text: String,
+    log_target: Option<String>,
+}
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        if field.name().starts_with("log.") {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        if field.name() == "message" {
+            let _ = write!(self.text, "{value:?}");
+        } else {
+            let _ = write!(self.text, "{}={value:?}", field.name());
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "log.target" => self.log_target = Some(value.to_owned()),
+            "message" => {
+                if !self.text.is_empty() {
+                    self.text.push(' ');
+                }
+                self.text.push_str(value);
+            }
+            _ => self.record_debug(field, &value),
+        }
+    }
 }
 
 /// Паника (в любом потоке) — в наш лог с местом и именем потока.

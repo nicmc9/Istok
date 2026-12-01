@@ -9,6 +9,8 @@
 mod android;
 #[cfg(target_os = "android")]
 mod android_insets;
+#[cfg(target_os = "android")]
+mod android_text;
 mod app;
 mod args;
 mod config;
@@ -17,6 +19,7 @@ mod handler;
 mod input;
 mod launch;
 mod logging;
+mod text_input;
 mod window;
 
 pub mod paths;
@@ -30,7 +33,9 @@ pub use error::PlatformError;
 pub use handler::{NextUpdate, PlatformHandler};
 pub use input::{InputEvent, Key, MouseButton, TouchPhase};
 pub use launch::LaunchContext;
-pub use logging::{DEFAULT_LOG_FILTER, init_logging, set_log_filter};
+pub use logging::{
+    DEFAULT_LOG_FILTER, LogLevel, LogRecord, init_logging, log_tail, set_log_filter,
+};
 pub use window::{PlatformWindow, SafeArea, WindowSize};
 
 /// Время, работающее на всех платформах.

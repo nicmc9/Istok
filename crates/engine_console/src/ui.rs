@@ -6,6 +6,7 @@ use engine_render::{Ui, egui};
 
 use crate::DEBUG_CONSOLE;
 use crate::console::{Console, LineKind, execute};
+use engine_platform::LogLevel;
 
 /// Сколько подсказок показывать под строкой ввода.
 const MAX_HINTS: usize = 8;
@@ -64,7 +65,14 @@ pub(crate) fn console_window(
                         let color = match line.kind {
                             LineKind::Input => egui::Color32::from_rgb(140, 180, 255),
                             LineKind::Output => ui.visuals().text_color(),
-                            LineKind::Error => egui::Color32::LIGHT_RED,
+                            LineKind::Error | LineKind::Log(LogLevel::Error) => {
+                                egui::Color32::LIGHT_RED
+                            }
+                            LineKind::Log(LogLevel::Warn) => egui::Color32::from_rgb(235, 190, 90),
+                            LineKind::Log(LogLevel::Info) => ui.visuals().weak_text_color(),
+                            LineKind::Log(LogLevel::Debug | LogLevel::Trace) => {
+                                ui.visuals().weak_text_color().gamma_multiply(0.7)
+                            }
                         };
                         ui.label(egui::RichText::new(&line.text).monospace().color(color));
                     }

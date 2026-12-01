@@ -13,6 +13,9 @@ pub struct Window {
     /// Отступы безопасной зоны, физические пиксели. Обновляются в начале кадра.
     /// Экранный текст и интерфейс держатся внутри.
     pub safe_area: SafeArea,
+    /// Нужна экранная клавиатура (Б-19): поле ввода в фокусе. Ставит интерфейс каждый кадр;
+    /// после кадра главный поток показывает или прячет клавиатуру (Android, iOS).
+    pub text_input: bool,
 }
 
 /// Отладка: своя безопасная зона, чтобы проверить интерфейс на desktop без телефона.
@@ -41,6 +44,37 @@ fn debug_safe_area(text: &str, scale_factor: f64) -> Option<SafeArea> {
         right: px(right),
         bottom: px(bottom),
     })
+}
+
+/// Экранная клавиатура: после кадра показать или спрятать по `Window::text_input`. Главный
+/// поток, как безопасная зона.
+pub(crate) fn sync_text_input(world: &mut World, shown: &mut bool) {
+    let Some(main) = world.get_resource::<MainWindow>().map(|m| m.0.clone()) else {
+        return;
+    };
+    let wanted = world.resource::<Window>().text_input;
+    if wanted != *shown {
+        *shown = wanted;
+        main.set_text_input(wanted);
+        tracing::debug!(
+            "Экранная клавиатура: {}",
+            if wanted {
+                "показать"
+            } else {
+                "спрятать"
+            }
+        );
+    }
+}
+
+/// Набранное на экранной клавиатуре с прошлого кадра → сообщения ввода (Android).
+pub(crate) fn poll_text_input(world: &mut World) {
+    let Some(main) = world.get_resource::<MainWindow>().map(|m| m.0.clone()) else {
+        return;
+    };
+    main.poll_text_input(&mut |event| {
+        world.write_message(crate::PlatformInput(event));
+    });
 }
 
 /// Отступы безопасной зоны → `Window`. Опрос каждый кадр: на Android ОС не сообщает о

@@ -96,6 +96,8 @@ pub enum LineKind {
     Input,
     Output,
     Error,
+    /// Запись лога движка (Б-19).
+    Log(engine_platform::LogLevel),
 }
 
 #[derive(Debug, Clone)]

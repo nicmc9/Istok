@@ -8,6 +8,10 @@
 //!   `clear`, `history`.
 //! - Tab — дополнение имени, ↑/↓ — история, подсказки со значениями — под строкой ввода.
 //! - Открыть: F5, кнопка в окне «Статистика» или `--cvar debug.console=true`.
+//! - Логи движка — в журнале консоли (Б-19): на телефоне без компьютера logcat и Xcode не
+//!   посмотреть. `console.logs` — с какого уровня (по умолчанию `warn`: info раз в секунду
+//!   пишет статистику); подробнее, чем `log.filter`, не бывает.
+//! - На телефоне строка ввода в фокусе показывает экранную клавиатуру.
 //! - Из кода: `console.submit("render.bloom false")` — выполнится в стадии `Update`.
 
 mod builtin;
@@ -25,6 +29,25 @@ pub use console::{
 
 pub static DEBUG_CONSOLE: CVar<bool> = CVar::new("debug.console", false, "Показывать консоль");
 
+pub static CONSOLE_LOGS: CVar<CVarString> = CVar::new(
+    "console.logs",
+    std::borrow::Cow::Borrowed("warn"),
+    "Записи лога в журнал консоли от уровня: off, error, warn, info, debug",
+);
+
+/// Самый подробный уровень из `console.logs`; `None` — выключено.
+fn console_log_level() -> Option<engine_platform::LogLevel> {
+    use engine_platform::LogLevel;
+    match CONSOLE_LOGS.get().as_ref() {
+        "off" => None,
+        "error" => Some(LogLevel::Error),
+        "info" => Some(LogLevel::Info),
+        "debug" => Some(LogLevel::Debug),
+        "trace" => Some(LogLevel::Trace),
+        _ => Some(LogLevel::Warn),
+    }
+}
+
 /// Команды при запуске — для тестов и CI: `--cvar "console.exec=cheats true; sun 0.5"`.
 pub static CONSOLE_EXEC: CVar<CVarString> = CVar::new(
     "console.exec",
@@ -40,6 +63,7 @@ pub struct ConsolePlugin;
 impl Plugin for ConsolePlugin {
     fn build(&self, app: &mut App) {
         app.register_cvar(&DEBUG_CONSOLE)
+            .register_cvar(&CONSOLE_LOGS)
             .register_cvar(&CONSOLE_EXEC)
             .add_systems(Stage::Startup, exec_on_startup);
         for command in builtin::commands() {
@@ -48,7 +72,7 @@ impl Plugin for ConsolePlugin {
         app.add_systems(
             Stage::Update,
             // [Rust] `.chain()` — строго по порядку: введённое в окне выполняется в том же кадре
-            (hotkey, ui::console_window, ui::run_pending).chain(),
+            (hotkey, pull_logs, ui::console_window, ui::run_pending).chain(),
         );
     }
 }
@@ -58,6 +82,28 @@ fn exec_on_startup(mut console: ResMut<Console>) {
     let commands = CONSOLE_EXEC.get();
     if !commands.trim().is_empty() {
         console.submit(commands.as_ref());
+    }
+}
+
+/// Новые записи лога → журнал консоли. Копятся и при закрытой консоли: открыв её после
+/// ошибки, видно, что было до.
+fn pull_logs(
+    mut console: ResMut<Console>,
+    mut next: Local<u64>,
+    mut records: Local<Vec<engine_platform::LogRecord>>,
+) {
+    records.clear();
+    *next = engine_platform::log_tail(*next, &mut records);
+    let Some(level) = console_log_level() else {
+        return;
+    };
+    for record in records.drain(..).filter(|r| r.level <= level) {
+        // Модуль — последней частью: «renderer», а не «engine_render::renderer»
+        let module = record.target.rsplit("::").next().unwrap_or(&record.target);
+        console.print(
+            LineKind::Log(record.level),
+            format!("{module}: {}", record.message),
+        );
     }
 }
 

@@ -97,6 +97,16 @@ impl<H: PlatformHandler> PlatformApp<H> {
         if event.state.is_pressed()
             && let Some(text) = &event.text
         {
+            // Экранная клавиатура iOS присылает Enter текстом «\n» без кода клавиши
+            if matches!(
+                event.physical_key,
+                winit::keyboard::PhysicalKey::Unidentified(_)
+            ) && (text == "\n" || text == "\r")
+            {
+                for event in crate::text_input::key(crate::Key::Enter) {
+                    self.handler.input(event);
+                }
+            }
             for c in text.chars().filter(|c| !c.is_control()) {
                 self.handler.input(InputEvent::Char(c));
             }
@@ -225,6 +235,10 @@ impl<H: PlatformHandler> ApplicationHandler for PlatformApp<H> {
                     winit::event::TouchPhase::Ended => TouchPhase::Ended,
                     winit::event::TouchPhase::Cancelled => TouchPhase::Cancelled,
                 };
+                #[cfg(target_os = "android")]
+                if touch.phase == winit::event::TouchPhase::Started {
+                    crate::android_text::on_touch();
+                }
                 self.handler.input(InputEvent::Touch {
                     id: touch.id,
                     phase,
