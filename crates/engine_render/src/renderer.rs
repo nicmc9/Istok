@@ -884,7 +884,8 @@ struct FrameInputs<'a> {
 /// (тени и т.п.): ресурс + проход в графе + ветка в `match`.
 ///
 /// С HDR: сцена → декали → частицы → спрайты → текст в мире → `hdr` → bloom →
-/// тональная компрессия → (`ldr` → FXAA) → подписи → интерфейс.
+/// тональная компрессия → (`ldr` → FXAA или SMAA: края → веса → смешивание) → подписи →
+/// интерфейс.
 /// Без HDR: сцена → декали → частицы → спрайты → текст в мире → подписи → интерфейс.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // один `match` по проходам — читается целиком
 fn execute_graph(
@@ -900,7 +901,12 @@ fn execute_graph(
     pool: &mut crate::graph::TexturePool,
 ) -> (crate::scene::DrawStats, Vec<wgpu::CommandBuffer>) {
     let gpu = frame.gpu;
-    let settings = frame.snapshot.post;
+    let mut settings = frame.snapshot.post;
+    // SMAA не создался — сглаживает FXAA
+    if settings.smaa && post.as_ref().is_none_or(|p| p.smaa.is_none()) {
+        settings.smaa = false;
+        settings.fxaa = true;
+    }
     let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
     let desc = |format, scale| TextureDesc {
         format,
@@ -932,6 +938,8 @@ fn execute_graph(
     let mut bloom = [None; BLOOM_LEVELS];
     let mut bloom_up = [None; BLOOM_LEVELS - 1];
     let mut ldr = None;
+    let mut smaa_edges = None;
+    let mut smaa_weights = None;
     // Карта теней живёт в SceneRenderer (массив слоёв, свой размер) — в графе она
     // «внешний» ресурс: граф только упорядочивает запись (тени) и чтение (сцена)
     let shadow_map = graph.import("shadow_map");
@@ -970,7 +978,7 @@ fn execute_graph(
                 }
                 glow = bloom_up[0];
             }
-            let tonemap_out = if settings.fxaa {
+            let tonemap_out = if settings.antialiasing() {
                 let id = graph.transient("ldr", desc(LDR_FORMAT, 0));
                 ldr = Some(id);
                 id
@@ -980,7 +988,18 @@ fn execute_graph(
             let reads: Vec<_> = [Some(hdr), glow].into_iter().flatten().collect();
             graph.add_pass(PassKind::Tonemap, &reads, &[tonemap_out]);
             if let Some(ldr) = ldr {
-                graph.add_pass(PassKind::Fxaa, &[ldr], &[target]);
+                if settings.smaa {
+                    let edges = graph.transient("smaa_edges", desc(crate::smaa::EDGES_FORMAT, 0));
+                    let weights =
+                        graph.transient("smaa_weights", desc(crate::smaa::WEIGHTS_FORMAT, 0));
+                    graph.add_pass(PassKind::SmaaEdges, &[ldr], &[edges]);
+                    graph.add_pass(PassKind::SmaaWeights, &[edges], &[weights]);
+                    graph.add_pass(PassKind::SmaaBlend, &[ldr, weights], &[target]);
+                    smaa_edges = Some(edges);
+                    smaa_weights = Some(weights);
+                } else {
+                    graph.add_pass(PassKind::Fxaa, &[ldr], &[target]);
+                }
             }
         }
     }
@@ -1039,13 +1058,16 @@ fn execute_graph(
 
     if let Some(post) = &post {
         // Выход в sRGB-текстуру — оборудование само кодирует, шейдер пишет линейные значения
-        let tonemap_linear = !settings.fxaa && frame.view_format.is_srgb();
+        let tonemap_linear = !settings.antialiasing() && frame.view_format.is_srgb();
         post.write_params(
             &gpu.queue,
             &settings,
             tonemap_linear,
             frame.view_format.is_srgb(),
         );
+        if let Some(smaa) = post.smaa.as_ref().filter(|_| settings.smaa) {
+            smaa.write_params(&gpu.queue, size, frame.view_format.is_srgb());
+        }
     }
     // Первый и последний проход цепочки постэффектов — для замера её времени целиком
     let post_passes: Vec<PassKind> = order
@@ -1054,7 +1076,13 @@ fn execute_graph(
         .filter(|p| {
             matches!(
                 p,
-                PassKind::BloomDown(_) | PassKind::BloomUp(_) | PassKind::Tonemap | PassKind::Fxaa
+                PassKind::BloomDown(_)
+                    | PassKind::BloomUp(_)
+                    | PassKind::Tonemap
+                    | PassKind::Fxaa
+                    | PassKind::SmaaEdges
+                    | PassKind::SmaaWeights
+                    | PassKind::SmaaBlend
             )
         })
         .collect();
@@ -1171,6 +1199,48 @@ fn execute_graph(
                         (frame.view, frame.view_format),
                         stamps,
                     ),
+                );
+            }
+            PassKind::SmaaEdges | PassKind::SmaaWeights | PassKind::SmaaBlend => {
+                let Some(smaa) = post.as_deref_mut().and_then(|p| p.smaa.as_mut()) else {
+                    continue;
+                };
+                // Каждому проходу — только его входы: цель прохода нельзя одновременно читать
+                let (stage, out, format, inputs) = match pass {
+                    PassKind::SmaaEdges => (
+                        crate::smaa::SmaaStage::Edges,
+                        view(smaa_edges),
+                        crate::smaa::EDGES_FORMAT,
+                        (view(ldr), None, None),
+                    ),
+                    PassKind::SmaaWeights => (
+                        crate::smaa::SmaaStage::Weights,
+                        view(smaa_weights),
+                        crate::smaa::WEIGHTS_FORMAT,
+                        (None, view(smaa_edges), None),
+                    ),
+                    _ => (
+                        crate::smaa::SmaaStage::Blend,
+                        Some(frame.view),
+                        frame.view_format,
+                        (view(ldr), None, view(smaa_weights)),
+                    ),
+                };
+                let Some(out) = out else {
+                    continue;
+                };
+                smaa.run(
+                    &gpu.device,
+                    encoder,
+                    &crate::smaa::SmaaPass {
+                        stage,
+                        color: inputs.0,
+                        edges: inputs.1,
+                        weights: inputs.2,
+                        target: out,
+                        target_format: format,
+                        timestamps: stamps,
+                    },
                 );
             }
             PassKind::Decals => {

@@ -242,6 +242,7 @@ fn register_cvars(app: &mut App) {
         .register_cvar(&crate::post::RENDER_BLOOM_THRESHOLD)
         .register_cvar(&crate::post::RENDER_EXPOSURE)
         .register_cvar(&crate::post::RENDER_FXAA)
+        .register_cvar(&crate::post::RENDER_SMAA)
         .register_cvar(&crate::shadows::RENDER_SHADOWS)
         .register_cvar(&crate::shadows::RENDER_SHADOW_SIZE)
         .register_cvar(&crate::shadows::RENDER_SHADOW_DISTANCE)

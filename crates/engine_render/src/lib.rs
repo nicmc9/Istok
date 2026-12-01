@@ -31,6 +31,7 @@ mod screenshot;
 mod shaders;
 mod shadows;
 mod skin;
+mod smaa;
 mod snapshot;
 mod sprites;
 mod text;
@@ -53,7 +54,7 @@ pub use frontend::{
 pub use lights::RENDER_LOCAL_SHADOW_SIZE;
 pub use post::{
     RENDER_BLOOM, RENDER_BLOOM_INTENSITY, RENDER_BLOOM_THRESHOLD, RENDER_EXPOSURE, RENDER_FXAA,
-    RENDER_HDR,
+    RENDER_HDR, RENDER_SMAA,
 };
 pub use shadows::{
     RENDER_SHADOW_DEBUG, RENDER_SHADOW_DISTANCE, RENDER_SHADOW_SIZE, RENDER_SHADOWS,

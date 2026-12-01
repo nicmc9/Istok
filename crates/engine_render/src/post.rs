@@ -1,4 +1,4 @@
-//! Постэффекты (R2-04): bloom, тональная компрессия, FXAA.
+//! Постэффекты (R2-04): bloom, тональная компрессия, FXAA или SMAA (Б-16, `smaa.rs`).
 //!
 //! Каждый проход — полноэкранный треугольник: читает текстуру (и, для тональной компрессии,
 //! bloom) и пишет в цель. Пайплайны создаются по требованию для пары «вход шейдера + формат
@@ -30,6 +30,11 @@ pub static RENDER_EXPOSURE: CVar<f32> = CVar::new(
     "Экспозиция перед тональной компрессией",
 );
 pub static RENDER_FXAA: CVar<bool> = CVar::new("render.fxaa", true, "Сглаживание FXAA");
+pub static RENDER_SMAA: CVar<bool> = CVar::new(
+    "render.smaa",
+    false,
+    "Сглаживание SMAA вместо FXAA: чётче мелкие детали, три прохода вместо одного",
+);
 
 /// Формат HDR-кадра и уровней bloom.
 pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -52,6 +57,15 @@ pub(crate) struct PostSettings {
     pub bloom_threshold: f32,
     pub exposure: f32,
     pub fxaa: bool,
+    /// SMAA вместо FXAA.
+    pub smaa: bool,
+}
+
+impl PostSettings {
+    /// Нужен промежуточный кадр после тональной компрессии (сглаживание читает его).
+    pub fn antialiasing(&self) -> bool {
+        self.fxaa || self.smaa
+    }
 }
 
 impl PostSettings {
@@ -63,6 +77,7 @@ impl PostSettings {
             bloom_threshold: RENDER_BLOOM_THRESHOLD.get(),
             exposure: RENDER_EXPOSURE.get(),
             fxaa: RENDER_FXAA.get(),
+            smaa: RENDER_SMAA.get(),
         }
     }
 }
@@ -75,6 +90,7 @@ impl Default for PostSettings {
             bloom_threshold: 1.0,
             exposure: 1.0,
             fxaa: true,
+            smaa: false,
         }
     }
 }
@@ -110,6 +126,9 @@ pub(crate) struct PostRenderer {
     /// Чёрная текстура 1×1 — на место bloom, когда он выключен.
     black: wgpu::TextureView,
     pipelines: HashMap<(&'static str, wgpu::TextureFormat), wgpu::RenderPipeline>,
+    /// `None` — SMAA не создался (ошибка в шейдере): сглаживает FXAA, остальные постэффекты
+    /// работают.
+    pub smaa: Option<crate::smaa::SmaaRenderer>,
 }
 
 /// Один полноэкранный проход.
@@ -218,6 +237,9 @@ impl PostRenderer {
             params,
             black,
             pipelines: HashMap::new(),
+            smaa: crate::smaa::SmaaRenderer::new(device, queue, sources)
+                .inspect_err(|error| tracing::warn!("SMAA недоступен, будет FXAA: {error}"))
+                .ok(),
         })
     }
 
@@ -229,7 +251,10 @@ impl PostRenderer {
     ) -> Result<(), String> {
         self.module = crate::shaders::compile(device, sources, "shaders/post.wgsl", &[])?;
         self.pipelines.clear();
-        Ok(())
+        match &mut self.smaa {
+            Some(smaa) => smaa.rebuild(device, sources),
+            None => Ok(()),
+        }
     }
 
     /// Параметры кадра. `*_linear` — пишем ли в sRGB-текстуру (тогда кодирует оборудование).
