@@ -993,8 +993,7 @@ impl SceneRenderer {
             } else {
                 model
             };
-            let joint_slot =
-                skin.map(|(start, count)| self.joint_slot(snapshot, start, count, alpha));
+            let joint_slot = skin.map(|index| self.joint_slot(snapshot, index, alpha));
             let morph = draw
                 .morph
                 .filter(|_| skin.is_some() && morphs)
@@ -1018,15 +1017,17 @@ impl SceneRenderer {
     /// Слот матриц скелета: один на скелет, даже если у меша несколько примитивов.
     /// Со storage матрицы лежат подряд. Без него слот дополняется до размера uniform.
     /// Матрицы смешиваются между двумя шагами логики по `alpha` (АН-05).
-    fn joint_slot(&mut self, snapshot: &FrameSnapshot, start: u32, count: u32, alpha: f32) -> u32 {
-        if let Some(&slot) = self.joint_slots.get(&start) {
+    /// Неподвижный скелет (`prev == None`) не смешивается: матрицы как есть (Б-21).
+    fn joint_slot(&mut self, snapshot: &FrameSnapshot, index: u32, alpha: f32) -> u32 {
+        if let Some(&slot) = self.joint_slots.get(&index) {
             return slot;
         }
-        let range = start as usize..(start + count) as usize;
-        let matrices = snapshot.joints[range.clone()]
-            .iter()
-            .zip(&snapshot.prev_joints[range])
-            .map(|(curr, prev)| crate::snapshot::interpolate_joint(prev, curr, alpha));
+        let skin = &snapshot.skins[index as usize];
+        let prev = skin.prev.as_deref();
+        let matrices = skin.curr.iter().enumerate().map(|(i, curr)| match prev {
+            Some(prev) => crate::snapshot::interpolate_joint(&prev[i], curr, alpha),
+            None => *curr,
+        });
         let slot = if self.joints.storage() {
             let matrices_before =
                 self.joint_data.len() / usize::try_from(MATRIX_SIZE).unwrap_or(64);
@@ -1034,7 +1035,7 @@ impl SceneRenderer {
         } else {
             u32::try_from(self.joint_slots.len()).unwrap_or(0)
         };
-        self.joint_slots.insert(start, slot);
+        self.joint_slots.insert(index, slot);
         let begin = self.joint_data.len();
         for matrix in matrices {
             self.joint_data

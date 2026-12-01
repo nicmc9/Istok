@@ -10,13 +10,14 @@ use engine_math::Mat4;
 use engine_platform::Instant;
 use engine_scene::{
     AmbientLight, Camera, DirectionalLight, GlobalTransform, Mesh3d, MorphWeights, PointLight,
-    SkinnedMesh, SpotLight, Visibility, is_visible,
+    SkinnedMesh, SpotLight, TransformTreeChanged, Visibility, is_visible,
 };
+use std::sync::Arc;
 
 use crate::ClearColor;
 use crate::command::{MaterialData, RenderCommand};
 use crate::frontend::RenderFrontend;
-use crate::snapshot::{CameraSnapshot, DrawItem};
+use crate::snapshot::{CameraSnapshot, DrawItem, SkinMatrices};
 
 /// Загруженные и выгруженные ресурсы → команды рендеру.
 pub(crate) fn sync_assets(
@@ -127,8 +128,6 @@ impl<T> Default for History<T> {
     }
 }
 
-type JointHistory = History<Mat4>;
-
 impl<T: Clone> History<T> {
     /// Новые матрицы текущего шага. Если с прошлого раза был шаг логики, текущие
     /// становятся предыдущими. У нового меша предыдущие = текущим: без рывка в первом кадре.
@@ -145,37 +144,98 @@ impl<T: Clone> History<T> {
     }
 }
 
+/// Матрицы костей скелета на двух последних шагах — как [`History`], но через `Arc`:
+/// снимок кадра держит ссылку, а не копию (Б-21, см. `SkinMatrices`).
+#[derive(Debug, Default)]
+struct JointHistory {
+    prev: Arc<Vec<Mat4>>,
+    curr: Arc<Vec<Mat4>>,
+    /// `prev` — те же матрицы, что `curr`: скелет не двигался целый шаг.
+    settled: bool,
+}
+
+impl JointHistory {
+    /// Новые матрицы. Если рендер ещё держит текущие, `make_mut` их копирует — иначе
+    /// буфер переиспользуется.
+    fn advance(&mut self, stepped: bool, values: impl Iterator<Item = Mat4>) {
+        if stepped {
+            std::mem::swap(&mut self.prev, &mut self.curr);
+        }
+        let curr = Arc::make_mut(&mut self.curr);
+        curr.clear();
+        curr.extend(values);
+        if self.prev.len() != self.curr.len() {
+            self.prev = Arc::clone(&self.curr);
+        }
+        self.settled = false;
+    }
+
+    /// Матрицы не менялись: не пересчитываются. После шага предыдущие догоняют текущие —
+    /// одна ссылка, дальше скелет стоит без копирования и без смешивания.
+    fn hold(&mut self, stepped: bool) {
+        if stepped && !self.settled {
+            self.prev = Arc::clone(&self.curr);
+            self.settled = true;
+        }
+    }
+
+    fn snapshot(&self) -> SkinMatrices {
+        SkinMatrices {
+            curr: Arc::clone(&self.curr),
+            prev: (!self.settled).then(|| Arc::clone(&self.prev)),
+        }
+    }
+}
+
 /// Матрицы костей: мировая матрица кости × обратная матрица привязки — в снимок,
-/// текущий и предыдущий шаг.
+/// текущий и предыдущий шаг. `moved == false` — в иерархии скелета ничего не двигалось:
+/// прежние матрицы верны, пересчёта нет (Б-21; дальние персонажи, которых LOD не обновил).
 fn push_joints(
     snapshot: &mut crate::snapshot::FrameSnapshot,
     history: &mut JointHistory,
     stepped: bool,
+    moved: bool,
     skin: &SkinnedMesh,
     globals: &Query<&GlobalTransform>,
-) -> (u32, u32) {
-    let matrices = skin
-        .joints
-        .iter()
-        .zip(&skin.inverse_bind_matrices)
-        .take(MAX_JOINTS)
-        .map(|(entity, inverse_bind)| {
-            globals.get(*entity).map_or(Mat4::IDENTITY, |g| g.0) * *inverse_bind
-        });
-    history.advance(stepped, matrices);
+) -> u32 {
+    let joints = skin.joints.len().min(MAX_JOINTS);
+    if moved || history.curr.len() != joints {
+        let matrices = skin
+            .joints
+            .iter()
+            .zip(&skin.inverse_bind_matrices)
+            .take(MAX_JOINTS)
+            .map(|(entity, inverse_bind)| {
+                globals.get(*entity).map_or(Mat4::IDENTITY, |g| g.0) * *inverse_bind
+            });
+        history.advance(stepped, matrices);
+    } else {
+        history.hold(stepped);
+    }
     push_history(snapshot, history)
 }
 
-/// Матрицы истории — в снимок: начало и число.
-fn push_history(
-    snapshot: &mut crate::snapshot::FrameSnapshot,
-    history: &JointHistory,
-) -> (u32, u32) {
-    let start = u32::try_from(snapshot.joints.len()).unwrap_or(u32::MAX);
-    snapshot.joints.extend_from_slice(&history.curr);
-    snapshot.prev_joints.extend_from_slice(&history.prev);
-    let count = u32::try_from(history.curr.len()).unwrap_or(u32::MAX);
-    (start, count)
+/// Двигалось ли что-то в иерархии сущности с прошлого кадра: метка распространения
+/// трансформов или мировая матрица у её корня.
+fn hierarchy_moved(
+    entity: Entity,
+    visibility: &Query<(&Visibility, Option<&ChildOf>)>,
+    roots: &Query<(Ref<TransformTreeChanged>, Ref<GlobalTransform>)>,
+) -> bool {
+    let mut top = entity;
+    while let Ok((_, Some(parent))) = visibility.get(top) {
+        top = parent.parent();
+    }
+    roots.get(top).map_or(true, |(tree, global)| {
+        tree.is_changed() || global.is_changed()
+    })
+}
+
+/// Матрицы истории — в снимок (ссылкой). Возвращает номер в `FrameSnapshot::skins`.
+fn push_history(snapshot: &mut crate::snapshot::FrameSnapshot, history: &JointHistory) -> u32 {
+    let index = u32::try_from(snapshot.skins.len()).unwrap_or(u32::MAX);
+    snapshot.skins.push(history.snapshot());
+    index
 }
 
 /// Веса морфов меша — в снимок, текущий и предыдущий шаг (АН-15).
@@ -242,6 +302,7 @@ pub(crate) fn extract_frame(
     spots: Query<(&SpotLight, &GlobalTransform)>,
     objects: Query<DrawnObject>,
     globals: Query<&GlobalTransform>,
+    trees: Query<(Ref<TransformTreeChanged>, Ref<GlobalTransform>)>,
     visibility: Query<(&Visibility, Option<&ChildOf>)>,
     mut frontend: NonSendMut<RenderFrontend>,
     mut debug: ResMut<crate::DebugDraw>,
@@ -288,8 +349,7 @@ pub(crate) fn extract_frame(
     extract_lights(&mut snapshot.lights, &ambient, &suns, &points, &spots);
 
     snapshot.draws.clear();
-    snapshot.joints.clear();
-    snapshot.prev_joints.clear();
+    snapshot.skins.clear();
     snapshot.morphs.clear();
     snapshot.prev_morphs.clear();
     for (entity, mesh3d, global, skinned, weights) in &objects {
@@ -306,7 +366,10 @@ pub(crate) fn extract_frame(
         let skin = match skinned.filter(|_| mesh.primitives.iter().any(|p| !p.joints.is_empty())) {
             Some(skin) => {
                 let history = state.skins.entry(entity).or_default();
-                Some(push_joints(snapshot, history, stepped, skin, &globals))
+                let moved = hierarchy_moved(entity, &visibility, &trees);
+                Some(push_joints(
+                    snapshot, history, stepped, moved, skin, &globals,
+                ))
             }
             None if weights.is_some() => {
                 let history = state.skins.entry(entity).or_default();
@@ -411,12 +474,49 @@ mod tests {
     fn joint_history_lags_one_step() {
         let mut history = JointHistory::default();
         history.advance(false, [at(1.0)].into_iter());
-        assert_eq!(history.prev, [at(1.0)], "новый меш — без рывка");
+        assert_eq!(*history.prev, [at(1.0)], "новый меш — без рывка");
         history.advance(true, [at(2.0)].into_iter());
         assert_eq!((history.prev[0], history.curr[0]), (at(1.0), at(2.0)));
         // Кадр без шага логики: предыдущие не сдвигаются
         history.advance(false, [at(2.0)].into_iter());
         assert_eq!((history.prev[0], history.curr[0]), (at(1.0), at(2.0)));
+    }
+
+    #[test]
+    fn still_skeleton_settles_and_is_not_blended() {
+        let mut history = JointHistory::default();
+        history.advance(true, [at(1.0)].into_iter());
+        history.advance(true, [at(2.0)].into_iter());
+        assert!(history.snapshot().prev.is_some(), "двигался — смешивается");
+        // Скелет замер: до шага предыдущие ещё старые
+        history.hold(false);
+        assert_eq!(history.snapshot().prev.as_deref(), Some(&vec![at(1.0)]));
+        // После шага предыдущие = текущим, смешивать нечего
+        history.hold(true);
+        let snapshot = history.snapshot();
+        assert!(snapshot.prev.is_none());
+        assert_eq!(*snapshot.curr, [at(2.0)]);
+        // Снова двинулся — смешивается от последней позы
+        history.advance(true, [at(3.0)].into_iter());
+        let snapshot = history.snapshot();
+        assert_eq!(snapshot.prev.as_deref(), Some(&vec![at(2.0)]));
+        assert_eq!(*snapshot.curr, [at(3.0)]);
+    }
+
+    #[test]
+    fn snapshot_held_by_render_is_not_overwritten() {
+        let mut history = JointHistory::default();
+        history.advance(true, [at(1.0)].into_iter());
+        // Рендер держит снимок, логика пишет следующие матрицы
+        let held = history.snapshot();
+        history.advance(false, [at(5.0)].into_iter());
+        assert_eq!(*held.curr, [at(1.0)], "у рендера — прежние");
+        assert_eq!(*history.curr, [at(5.0)]);
+        // Никто не держит — буфер переиспользуется без копии
+        drop(held);
+        let before = std::sync::Arc::as_ptr(&history.curr);
+        history.advance(false, [at(6.0)].into_iter());
+        assert_eq!(std::sync::Arc::as_ptr(&history.curr), before);
     }
 
     #[test]

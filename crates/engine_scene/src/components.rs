@@ -8,7 +8,7 @@ use engine_math::{Mat4, Quat, Vec3, camera};
 #[reflect(Component, Default)]
 // [Rust] `#[require(...)]` — при добавлении Transform ECS сам добавит GlobalTransform и
 // Visibility со значениями по умолчанию. Не нужно помнить о «парных» компонентах.
-#[require(GlobalTransform, Visibility)]
+#[require(GlobalTransform, Visibility, TransformTreeChanged)]
 pub struct Transform {
     pub translation: Vec3,
     pub rotation: Quat,
@@ -62,6 +62,19 @@ impl Default for Transform {
     fn default() -> Self {
         Self::IDENTITY
     }
+}
+
+/// Служебная метка распространения трансформов (Б-21): в этом узле или под ним что-то
+/// сдвинулось. Ставит и снимает `propagate_transforms`; неизменные поддеревья (дальние
+/// персонажи, которых LOD не обновил, статичные модели) он не обходит. Изменение метки в
+/// кадре — признак «в иерархии что-то двигалось»: по нему рендер не пересчитывает матрицы
+/// костей неподвижного скелета.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct TransformTreeChanged {
+    /// Сдвинулся сам узел (трансформ, родитель).
+    pub(crate) own: bool,
+    /// Сдвинулось что-то ниже.
+    pub(crate) subtree: bool,
 }
 
 /// Итоговая матрица в мировых координатах. Считается системой — не меняйте вручную.

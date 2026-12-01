@@ -2,6 +2,7 @@ use engine_assets::AssetId;
 use engine_assets::formats::{Material, Mesh};
 use engine_math::{Mat4, Quat, Vec3};
 use engine_platform::{Duration, Instant};
+use std::sync::Arc;
 
 use crate::Color;
 
@@ -24,11 +25,8 @@ pub(crate) struct FrameSnapshot {
     pub lines: Vec<crate::debug_draw::LineVertex>,
     /// Сколько последних вершин `lines` рисуются поверх сцены, без проверки глубины.
     pub overlay_lines: u32,
-    /// Матрицы костей всех скелетных мешей кадра подряд; `DrawItem::skin` — начало своих.
-    pub joints: Vec<Mat4>,
-    /// Те же матрицы на предыдущем шаге логики, в том же порядке. Рендер смешивает их
-    /// с `joints` по `alpha`, иначе скелет на частом экране движется ступеньками.
-    pub prev_joints: Vec<Mat4>,
+    /// Матрицы костей скелетных мешей кадра; `DrawItem::skin` — номер своего.
+    pub skins: Vec<SkinMatrices>,
     /// Веса морфов кадра подряд (АН-15); `DrawItem::morph` — начало своих. Как кости —
     /// на двух шагах логики, рендер смешивает по `alpha`.
     pub morphs: Vec<f32>,
@@ -77,6 +75,20 @@ pub(crate) struct LightsSnapshot {
     pub local: Vec<crate::lights::LocalLight>,
 }
 
+/// Матрицы костей скелета на текущем и предыдущем шаге логики. Рендер смешивает их по
+/// `alpha`, иначе скелет на частом экране движется ступеньками.
+///
+/// `Arc`, а не копия (Б-21): логика хранит матрицы у себя, снимок только держит ссылку.
+/// Неподвижный скелет не копируется вовсе; двигавшийся — копия при записи, если рендер ещё
+/// держит прежние (`Arc::make_mut`). Тысяча скелетов по 69 костей — это 4.4 МБ на кадр,
+/// которые раньше копировались в снимок дважды.
+#[derive(Debug, Clone)]
+pub(crate) struct SkinMatrices {
+    pub curr: Arc<Vec<Mat4>>,
+    /// `None` — скелет не двигался целый шаг: предыдущие равны текущим, не смешиваются.
+    pub prev: Option<Arc<Vec<Mat4>>>,
+}
+
 /// Один примитив меша в мире: трансформ на предыдущем и текущем шаге логики.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DrawItem {
@@ -85,9 +97,9 @@ pub(crate) struct DrawItem {
     pub material: Option<AssetId<Material>>,
     pub prev: Mat4,
     pub curr: Mat4,
-    /// Скелетный меш: начало и число матриц в `FrameSnapshot::joints`. `prev`/`curr` тогда —
-    /// поза привязки, только для отсечения.
-    pub skin: Option<(u32, u32)>,
+    /// Скелетный меш: номер его матриц в `FrameSnapshot::skins`. `prev`/`curr` тогда — поза
+    /// привязки, только для отсечения.
+    pub skin: Option<u32>,
     /// Примитив с морфами: начало и число весов в `FrameSnapshot::morphs`.
     pub morph: Option<(u32, u32)>,
 }
