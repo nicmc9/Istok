@@ -57,6 +57,9 @@ impl Plugin for SandboxPlugin {
         for command in scenes::console_commands() {
             app.add_console_command(command);
         }
+        for command in pick::console_commands() {
+            app.add_console_command(command);
+        }
         app.add_console_command(physics::drop_command())
             .add_console_command(character::walk_command())
             .add_console_command(camera::camera_command());

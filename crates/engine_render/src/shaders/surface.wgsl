@@ -7,16 +7,27 @@ struct VertexOutput {
     @location(0) world_position: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    // Подсветка экземпляра (ИГ-07): тинт (rgb, a — сила) и свечение (rgb уже с яркостью)
+    @location(3) @interpolate(flat) tint: vec4<f32>,
+    @location(4) @interpolate(flat) glow: vec4<f32>,
+};
+
+// Подсветка — атрибуты экземпляра 14 и 15: склейка вызовов не ломается.
+struct HighlightInput {
+    @location(14) tint: vec4<f32>,
+    @location(15) glow: vec4<f32>,
 };
 
 @vertex
-fn vs_main(in: VertexInput, inst: InstanceInput) -> VertexOutput {
+fn vs_main(in: VertexInput, inst: InstanceInput, highlight: HighlightInput) -> VertexOutput {
     let world = instance_model(inst) * vec4<f32>(in.position, 1.0);
     var out: VertexOutput;
     out.clip_position = frame.view_proj * world;
     out.world_position = world.xyz;
     out.world_normal = (instance_normal(inst) * vec4<f32>(in.normal, 0.0)).xyz;
     out.uv = in.uv;
+    out.tint = highlight.tint;
+    out.glow = highlight.glow;
     return out;
 }
 
@@ -30,6 +41,7 @@ fn vs_skinned(
     @location(4) joint_weights: vec4<f32>,
     inst: InstanceInput,
     @location(13) joint_offset: vec4<u32>,
+    highlight: HighlightInput,
 ) -> VertexOutput {
     let posed = skin_matrix(joint_offset.x, joint_indices, joint_weights);
     let world = instance_model(inst) * posed * vec4<f32>(in.position, 1.0);
@@ -39,6 +51,8 @@ fn vs_skinned(
     // Нормаль — той же матрицей (верно при равномерном масштабе костей)
     out.world_normal = (instance_normal(inst) * posed * vec4<f32>(in.normal, 0.0)).xyz;
     out.uv = in.uv;
+    out.tint = highlight.tint;
+    out.glow = highlight.glow;
     return out;
 }
 #endif
@@ -56,6 +70,7 @@ fn vs_preskinned(
     inst: InstanceInput,
     @builtin(vertex_index) vertex_index: u32,
     @location(13) joint_offset: vec4<u32>,
+    highlight: HighlightInput,
 ) -> VertexOutput {
     let posed = skinned_vertices[joint_offset.y + vertex_index];
     let world = instance_model(inst) * vec4<f32>(posed.position.xyz, 1.0);
@@ -64,6 +79,8 @@ fn vs_preskinned(
     out.world_position = world.xyz;
     out.world_normal = (instance_normal(inst) * vec4<f32>(posed.normal.xyz, 0.0)).xyz;
     out.uv = uv_in.uv;
+    out.tint = highlight.tint;
+    out.glow = highlight.glow;
     return out;
 }
 #endif
@@ -231,13 +248,15 @@ fn read_surface(in: VertexOutput, front: bool) -> Surface {
     s.n = n;
     s.geometric_n = geometric_n;
     s.v = normalize(frame.camera_position.xyz - in.world_position);
-    s.albedo = base.rgb;
+    // Подсветка (ИГ-07): цвет тянется к тинту, свечение добавляется к собственному — без
+    // нового материала, в любом стиле
+    s.albedo = mix(base.rgb, in.tint.rgb, in.tint.a);
     s.alpha = base.a;
     // В glTF: G — шероховатость, B — металличность
     s.roughness = clamp(material.params.y * mr_sample.g, 0.04, 1.0);
     s.metallic = clamp(material.params.x * mr_sample.b, 0.0, 1.0);
     s.occlusion = occlusion;
-    s.emissive = material.emissive.rgb * emissive_sample;
+    s.emissive = material.emissive.rgb * emissive_sample + in.glow.rgb;
     return s;
 }
 

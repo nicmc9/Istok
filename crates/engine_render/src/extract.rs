@@ -384,8 +384,8 @@ pub(crate) fn extract_frame(
             let history = state.morphs.entry(entity).or_default();
             push_morphs(snapshot, history, stepped, &w.0)
         });
-        let outline =
-            crate::style::find_outline(entity, &outlines, crate::style::pixels_per_point(&window));
+        let (outline, highlight) =
+            crate::style::find_decor(entity, &outlines, crate::style::pixels_per_point(&window));
         for (index, primitive) in mesh.primitives.iter().enumerate() {
             snapshot.draws.push(DrawItem {
                 mesh: mesh3d.mesh.id(),
@@ -399,6 +399,7 @@ pub(crate) fn extract_frame(
                 skin,
                 morph: morph.filter(|_| !primitive.morph_targets.is_empty()),
                 outline,
+                highlight,
             });
         }
     }

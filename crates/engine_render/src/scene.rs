@@ -83,42 +83,78 @@ struct InstanceData {
     joint_offset: [u32; 4],
     /// rgb — линейный цвет контура, w — толщина в пикселях (ИГ-03).
     outline: [f32; 4],
+    /// Подсветка (ИГ-07): тинт (rgb, a — сила) и свечение (rgb с яркостью).
+    tint: [f32; 4],
+    glow: [f32; 4],
 }
 
 impl InstanceData {
-    fn from_model(model: Mat4, joint_offset: u32, outline: [f32; 4]) -> Self {
+    fn from_model(
+        model: Mat4,
+        joint_offset: u32,
+        outline: [f32; 4],
+        highlight: HighlightFrame,
+    ) -> Self {
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix: model.inverse().transpose().to_cols_array_2d(),
             joint_offset: [joint_offset, 0, 0, 0],
             outline,
+            tint: highlight.tint,
+            glow: highlight.glow,
         }
     }
 }
 
-/// Модель и нормали. Смещение костей не входит: обычный меш его не читает.
-const PBR_STATIC_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-    5 => Float32x4,
-    6 => Float32x4,
-    7 => Float32x4,
-    8 => Float32x4,
-    9 => Float32x4,
-    10 => Float32x4,
-    11 => Float32x4,
-    12 => Float32x4
+/// Подсветка экземпляра в кадре (ИГ-07), уже линейная.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct HighlightFrame {
+    pub tint: [f32; 4],
+    pub glow: [f32; 4],
+}
+
+const fn attr(
+    shader_location: u32,
+    offset: u64,
+    format: wgpu::VertexFormat,
+) -> wgpu::VertexAttribute {
+    wgpu::VertexAttribute {
+        format,
+        offset,
+        shader_location,
+    }
+}
+
+const F4: wgpu::VertexFormat = wgpu::VertexFormat::Float32x4;
+
+/// Модель, нормали и подсветка (14, 15 — на байтах 160 и 176, после контура). Смещение
+/// костей не входит: обычный меш его не читает.
+const PBR_STATIC_ATTRS: &[wgpu::VertexAttribute] = &[
+    attr(5, 0, F4),
+    attr(6, 16, F4),
+    attr(7, 32, F4),
+    attr(8, 48, F4),
+    attr(9, 64, F4),
+    attr(10, 80, F4),
+    attr(11, 96, F4),
+    attr(12, 112, F4),
+    attr(14, 160, F4),
+    attr(15, 176, F4),
 ];
 
 /// То же плюс `joint_offset` на байте 128.
-const PBR_SKINNED_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-    5 => Float32x4,
-    6 => Float32x4,
-    7 => Float32x4,
-    8 => Float32x4,
-    9 => Float32x4,
-    10 => Float32x4,
-    11 => Float32x4,
-    12 => Float32x4,
-    13 => Uint32x4
+const PBR_SKINNED_ATTRS: &[wgpu::VertexAttribute] = &[
+    attr(5, 0, F4),
+    attr(6, 16, F4),
+    attr(7, 32, F4),
+    attr(8, 48, F4),
+    attr(9, 64, F4),
+    attr(10, 80, F4),
+    attr(11, 96, F4),
+    attr(12, 112, F4),
+    attr(13, 128, wgpu::VertexFormat::Uint32x4),
+    attr(14, 160, F4),
+    attr(15, 176, F4),
 ];
 
 /// Контур (ИГ-03): всё вместе с костями и цветом-толщиной на байте 144. Шейдер оболочки без
@@ -313,6 +349,8 @@ struct DrawEntry {
     in_view: bool,
     /// Контур (ИГ-03): rgb — линейный цвет, w — толщина в пикселях; 0 — без контура.
     outline: [f32; 4],
+    /// Подсветка (ИГ-07).
+    highlight: HighlightFrame,
 }
 
 /// Ключ склейки: один вызов на одинаковые меш, примитив, материал и пайплайн.
@@ -1129,6 +1167,7 @@ impl SceneRenderer {
                 bounds: world_bounds,
                 in_view,
                 outline,
+                highlight: draw.highlight,
             });
         }
     }
@@ -1274,7 +1313,8 @@ impl SceneRenderer {
                 let mut outline = false;
                 for &index in &indices[range] {
                     let e = &self.entries[index];
-                    let (model, joint) = (e.model, e.joint_slot.unwrap_or(0));
+                    let (model, joint, highlight) =
+                        (e.model, e.joint_slot.unwrap_or(0), e.highlight);
                     // Прозрачному оболочка не нужна: она видна бы сквозь него
                     let thickness = if e.kind.blend { 0.0 } else { e.outline[3] };
                     let mut color_width = e.outline;
@@ -1282,8 +1322,12 @@ impl SceneRenderer {
                     outline |= thickness > 0.0;
                     let slot = u32::try_from(self.instance_data.len()).unwrap_or(u32::MAX);
                     self.skin.entry_slots[index].push(slot);
-                    self.instance_data
-                        .push(InstanceData::from_model(model, joint, color_width));
+                    self.instance_data.push(InstanceData::from_model(
+                        model,
+                        joint,
+                        color_width,
+                        highlight,
+                    ));
                 }
                 DrawBatch {
                     entry,

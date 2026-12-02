@@ -348,6 +348,9 @@ impl Plugin for RenderPlugin {
         }
         app.add_message::<RenderEvent>();
         app.register_type::<ClearColor>()
+            // Оформление моделей (ИГ-03, ИГ-07) — видно мосту и пишется в сцену
+            .register_type::<crate::style::Outline>()
+            .register_type::<crate::Highlight>()
             .init_resource::<ClearColor>()
             .init_resource::<RenderStats>()
             .init_resource::<crate::DebugDraw>()
@@ -356,6 +359,8 @@ impl Plugin for RenderPlugin {
             // Экранные стик и кнопки (Б-04) — слоем egui поверх кадра
             .add_systems(Stage::Update, crate::touch::draw_touch_controls)
             .add_systems(Stage::PostUpdate, crate::debug_draw::builtin_debug_draw)
+            // Вспышки подсветки (ИГ-07) гаснут по времени кадра
+            .add_systems(Stage::PostUpdate, crate::highlight::fade_flashes)
             .add_systems(Stage::First, (receive_render_events, update_stats).chain())
             .add_systems(Stage::Startup, load_engine_shaders)
             .add_systems(

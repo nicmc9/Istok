@@ -111,6 +111,8 @@ pub(crate) struct DrawItem {
     /// Контур (ИГ-03) с сущности или предка: rgb — линейный цвет, w — толщина в пикселях.
     /// `None` — не задан, решает стиль кадра.
     pub outline: Option<[f32; 4]>,
+    /// Подсветка (ИГ-07) с сущности или предка; по умолчанию — никакой.
+    pub highlight: crate::scene::HighlightFrame,
 }
 
 impl FrameSnapshot {

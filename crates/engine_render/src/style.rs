@@ -376,36 +376,56 @@ pub(crate) fn pixels_per_point(window: &engine_core::Window) -> f32 {
     if scale > 0.0 { scale } else { 1.0 }
 }
 
-/// Контур сущности (ИГ-03): её `Outline` или ближайшего предка. rgb — линейный цвет, w —
-/// толщина в пикселях; `None` — контура не задано (решает пакет стиля).
-/// Иерархия для поиска контура: свой `Outline` и родитель.
-pub(crate) type OutlineTree<'w, 's> =
-    Query<'w, 's, (Option<&'static Outline>, Option<&'static ChildOf>)>;
+/// Иерархия для поиска оформления меша: свои `Outline`, `Highlight` и родитель.
+pub(crate) type OutlineTree<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static Outline>,
+        Option<&'static crate::Highlight>,
+        Option<&'static ChildOf>,
+    ),
+>;
 
-pub(crate) fn find_outline(
+/// Оформление меша с сущности или ближайшего предка: контур (ИГ-03; rgb — линейный цвет,
+/// w — толщина в пикселях; `None` — не задан, решает пакет стиля) и подсветка (ИГ-07).
+/// Каждое — от ближайшего, у кого оно есть.
+pub(crate) fn find_decor(
     entity: Entity,
     tree: &OutlineTree,
     pixels_per_point: f32,
-) -> Option<[f32; 4]> {
+) -> (Option<[f32; 4]>, crate::scene::HighlightFrame) {
+    let mut outline_found = None;
+    let mut highlight_found = None;
     let mut current = Some(entity);
     // Глубина иерархии модели — единицы; предел — защита от цикла
     for _ in 0..64 {
-        let (outline, parent) = tree.get(current?).ok()?;
-        if let Some(outline) = outline {
+        let Some((outline, highlight, parent)) = current.and_then(|e| tree.get(e).ok()) else {
+            break;
+        };
+        if outline_found.is_none()
+            && let Some(outline) = outline
+        {
             let c = outline.color;
-            return Some([
+            outline_found = Some([
                 srgb_to_linear(c[0]),
                 srgb_to_linear(c[1]),
                 srgb_to_linear(c[2]),
                 outline.width.max(0.0) * pixels_per_point,
             ]);
         }
+        if highlight_found.is_none() {
+            highlight_found = highlight.map(crate::Highlight::frame);
+        }
+        if outline_found.is_some() && highlight_found.is_some() {
+            break;
+        }
         current = parent.map(ChildOf::parent);
     }
-    None
+    (outline_found, highlight_found.unwrap_or_default())
 }
 
-fn srgb_to_linear(c: f32) -> f32 {
+pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.040_45 {
         c / 12.92
     } else {
@@ -549,7 +569,7 @@ mod tests {
         let mut run = |entity: Entity| {
             world
                 .run_system_once_with(
-                    |In(entity): In<Entity>, tree: OutlineTree| find_outline(entity, &tree, 2.0),
+                    |In(entity): In<Entity>, tree: OutlineTree| find_decor(entity, &tree, 2.0).0,
                     entity,
                 )
                 .unwrap()

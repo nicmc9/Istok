@@ -436,10 +436,10 @@ fn assert_batched(model: &str) {
 #[test]
 fn fox_compute_matches_vertex_skinning() {
     let _reset = ResetSkinCompute::lock();
-    let Some((on, on_shot)) = render_fox(true, None) else {
+    let Some((on, on_shot)) = render_fox(true, None, None) else {
         return;
     };
-    let Some((off, off_shot)) = render_fox(false, None) else {
+    let Some((off, off_shot)) = render_fox(false, None, None) else {
         return;
     };
     assert!(
@@ -529,13 +529,13 @@ fn fox_outline_compute_matches_vertex_skinning() {
         width: 3.0,
         color: [1.0, 0.1, 0.1, 1.0],
     };
-    let Some((_, plain)) = render_fox(true, None) else {
+    let Some((_, plain)) = render_fox(true, None, None) else {
         return;
     };
-    let Some((on, on_shot)) = render_fox(true, Some(outline)) else {
+    let Some((on, on_shot)) = render_fox(true, Some(outline), None) else {
         return;
     };
-    let Some((_, off_shot)) = render_fox(false, Some(outline)) else {
+    let Some((_, off_shot)) = render_fox(false, Some(outline), None) else {
         return;
     };
     // Обводка — отдельный вызов на склеенную группу
@@ -558,9 +558,92 @@ fn fox_outline_compute_matches_vertex_skinning() {
     }
 }
 
+/// ИГ-07: подсветка одной лисы из двух — тот же вызов (склейка не ломается), заметна, одинакова
+/// в compute и вершинном скиннинге. Свой эталон.
+#[test]
+fn fox_highlight_keeps_batching() {
+    let _reset = ResetSkinCompute::lock();
+    let mut highlight = engine_render::Highlight::tint([0.2, 0.6, 1.0], 0.6);
+    highlight.glow = [1.0, 0.3, 0.1, 0.4];
+    let Some((plain_stats, plain)) = render_fox(true, None, None) else {
+        return;
+    };
+    let Some((on, on_shot)) = render_fox(true, None, Some(highlight)) else {
+        return;
+    };
+    let Some((off, off_shot)) = render_fox(false, None, Some(highlight)) else {
+        return;
+    };
+    assert_eq!(
+        on.draw_calls, plain_stats.draw_calls,
+        "подсветка не должна добавлять вызовов"
+    );
+    assert!(on.draw_calls < on.drawn && off.draw_calls < off.drawn);
+    let changed = difference_share(&plain, &on_shot);
+    assert!(
+        changed > 0.003,
+        "подсветка почти не видна: {:.3}%",
+        changed * 100.0
+    );
+    let share = difference_share(&on_shot, &off_shot);
+    assert!(
+        share <= 0.005,
+        "подсветка: compute и вершинный скиннинг отличаются на {:.2}%",
+        share * 100.0
+    );
+    compare("fox_highlight", &on_shot);
+}
+
+/// ИГ-07: в стиле «полосы» подсветка тоже работает (общий `read_surface`).
+#[test]
+fn highlight_works_in_toon() {
+    let Some(mut app) = scene_app("models/khronos/DamagedHelmet/DamagedHelmet.glb") else {
+        return;
+    };
+    let world = app.world_mut();
+    let handle = world
+        .resource_mut::<engine_assets::Assets<engine_render::StylePack>>()
+        .add(engine_render::StylePack {
+            shading: engine_render::StyleShading::Toon,
+            ..Default::default()
+        });
+    let camera = world
+        .query_filtered::<engine_ecs::prelude::Entity, engine_ecs::prelude::With<Camera>>()
+        .single(world)
+        .unwrap();
+    world
+        .entity_mut(camera)
+        .insert(engine_render::SurfaceStyle(handle));
+    for _ in 0..10 {
+        app.update();
+    }
+    let toon = screenshot(&mut app);
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<engine_ecs::prelude::Entity, engine_ecs::prelude::With<SceneRoot>>()
+        .single(world)
+        .unwrap();
+    world
+        .entity_mut(root)
+        .insert(engine_render::Highlight::tint([1.0, 0.2, 0.2], 0.7));
+    for _ in 0..3 {
+        app.update();
+    }
+    let tinted = screenshot(&mut app);
+    let changed = engine_render::diff_images(&toon, &tinted, 8)
+        .unwrap()
+        .share();
+    assert!(
+        changed > 0.05,
+        "тинт в полосах почти не виден: {:.2}%",
+        changed * 100.0
+    );
+}
+
 fn render_fox(
     compute: bool,
     outline: Option<engine_render::Outline>,
+    highlight: Option<engine_render::Highlight>,
 ) -> Option<(engine_render::RenderStats, engine_render::Screenshot)> {
     let mut app = App::new();
     {
@@ -601,6 +684,10 @@ fn render_fox(
     if let Some(outline) = outline {
         world.entity_mut(left).insert(outline);
         world.entity_mut(right).insert(outline);
+    }
+    // Подсветка — только у левой: экземпляры одного вызова разные
+    if let Some(highlight) = highlight {
+        world.entity_mut(left).insert(highlight);
     }
     world.spawn((
         Camera::default(),

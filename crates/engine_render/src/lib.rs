@@ -22,6 +22,7 @@ mod game_ui;
 mod gpu;
 mod gpu_timer;
 mod graph;
+mod highlight;
 mod ktx;
 mod lights;
 mod overlays;
@@ -57,6 +58,7 @@ pub use frontend::{
     SCREENSHOT_PATH, ScreenshotReceiver, debug_lose_device, request_screenshot,
     try_request_screenshot,
 };
+pub use highlight::Highlight;
 pub use lights::RENDER_LOCAL_SHADOW_SIZE;
 pub use post::Tonemap;
 pub use post::{
