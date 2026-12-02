@@ -37,6 +37,8 @@ pub use engine_render as render;
 pub use engine_scene as scene;
 pub use engine_serialize as serialize;
 pub use engine_text as text;
+/// Интерфейс игры (ИГ-09а): элементы, вёрстка, ввод. Отладочный egui — `engine::render::Ui`.
+pub use engine_ui as ui;
 
 /// Логи и зоны профайлера: `engine::log::info!("...")`, `engine::log::trace_span!("zone")`.
 ///
@@ -81,4 +83,5 @@ pub mod prelude {
     };
     pub use engine_serialize::{LoadScene, SerializePlugin};
     pub use engine_text::{Font, Text, TextAlign, TextMode, TextPlugin};
+    pub use engine_ui::{UiButton, UiClicked, UiInteraction, UiNode, UiPanel, UiPlugin};
 }

@@ -1107,6 +1107,7 @@ dependencies = [
  "engine_scene",
  "engine_serialize",
  "engine_text",
+ "engine_ui",
  "tracing",
 ]
 
@@ -1342,6 +1343,7 @@ dependencies = [
  "engine_platform",
  "engine_scene",
  "engine_text",
+ "engine_ui",
  "image",
  "thiserror 2.0.21",
  "tracing",
@@ -1391,6 +1393,23 @@ dependencies = [
  "engine_math",
  "engine_scene",
  "epaint_default_fonts",
+ "tracing",
+]
+
+[[package]]
+name = "engine_ui"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "engine_assets",
+ "engine_core",
+ "engine_ecs",
+ "engine_input",
+ "engine_math",
+ "engine_net",
+ "engine_platform",
+ "engine_scene",
+ "engine_text",
  "tracing",
 ]
 

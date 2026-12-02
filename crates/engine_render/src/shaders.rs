@@ -20,6 +20,7 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("shaders/debug.wgsl", include_str!("shaders/debug.wgsl")),
     ("shaders/text.wgsl", include_str!("shaders/text.wgsl")),
     ("shaders/sprites.wgsl", include_str!("shaders/sprites.wgsl")),
+    ("shaders/game_ui.wgsl", include_str!("shaders/game_ui.wgsl")),
     (
         "shaders/particles.wgsl",
         include_str!("shaders/particles.wgsl"),

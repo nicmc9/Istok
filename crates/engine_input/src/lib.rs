@@ -11,6 +11,10 @@
 //!   любые источники — клавиши, мышь, ось из четырёх клавиш, экранные стик и кнопки.
 //! - Экранное управление на телефонах ([`TouchStick`], [`TouchButton`]).
 //! - Геймпады — Б-27.
+//! - Захват указателя (ИГ-09а): интерфейс игры в наборе [`PointerSystems`] объявляет, что
+//!   указатель над ним (`block_pointer`), — тогда игра не видит нажатий, колеса и перетаскивания,
+//!   начатых над интерфейсом, как экранный стик прячет своё касание. Сам интерфейс читает ввод
+//!   до захвата: `*_raw`.
 
 mod actions;
 mod touch;
@@ -35,6 +39,12 @@ pub struct InputPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InputSystems;
 
+/// Место для интерфейса внутри [`InputSystems`]: после чтения событий и экранного управления,
+/// до действий. Здесь интерфейс захватывает указатель и касания — действия и игра их уже
+/// не увидят.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PointerSystems;
+
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.register_cvar(&INPUT_TOUCH_CONTROLS)
@@ -42,13 +52,16 @@ impl Plugin for InputPlugin {
             .init_resource::<Actions>()
             .add_systems(
                 Stage::PreUpdate,
-                (
-                    update_input,
-                    touch::update_touch_controls,
-                    actions::update_actions,
-                )
+                (update_input, touch::update_touch_controls)
                     .chain()
-                    .in_set(InputSystems),
+                    .in_set(InputSystems)
+                    .before(PointerSystems),
+            )
+            .add_systems(
+                Stage::PreUpdate,
+                actions::update_actions
+                    .in_set(InputSystems)
+                    .after(PointerSystems),
             );
     }
 }
@@ -66,6 +79,7 @@ pub struct Input {
     keys_released: HashSet<Key>,
     buttons_down: HashSet<MouseButton>,
     buttons_pressed: HashSet<MouseButton>,
+    buttons_released: HashSet<MouseButton>,
     cursor: Option<Vec2>,
     cursor_delta: Vec2,
     scroll: f32,
@@ -78,6 +92,10 @@ pub struct Input {
     captured: HashSet<u64>,
     /// Касание уже было — устройство сенсорное (для `input.touch_controls=auto` в браузере).
     touch_seen: bool,
+    /// Указатель над интерфейсом в этом кадре (`block_pointer`).
+    pointer_blocked: bool,
+    /// Нажатие началось над интерфейсом: указатель его, пока все кнопки не отпущены.
+    pointer_captured: bool,
 }
 
 impl Input {
@@ -92,31 +110,83 @@ impl Input {
     pub fn key_released(&self, key: Key) -> bool {
         self.keys_released.contains(&key)
     }
+    /// Кнопка мыши удерживается. Нажатие, начатое над интерфейсом, игра не видит.
     pub fn button_down(&self, button: MouseButton) -> bool {
-        self.buttons_down.contains(&button)
+        !self.pointer_captured && self.buttons_down.contains(&button)
     }
+    /// Кнопка мыши нажата в этом кадре (не над интерфейсом).
     pub fn button_pressed(&self, button: MouseButton) -> bool {
-        self.buttons_pressed.contains(&button)
+        !self.pointer_captured && !self.pointer_blocked && self.buttons_pressed.contains(&button)
     }
-    /// Положение курсора в физических пикселях окна.
+    /// Положение курсора в физических пикселях окна. Видно и над интерфейсом: игре бывает
+    /// нужно знать, где курсор (подсказка, прицел).
     pub fn cursor(&self) -> Option<Vec2> {
         self.cursor
     }
-    /// Сдвиг курсора за кадр.
+    /// Сдвиг курсора за кадр. Пока указатель захвачен интерфейсом (перетаскивание ползунка) —
+    /// ноль: камера не крутится.
     pub fn cursor_delta(&self) -> Vec2 {
-        self.cursor_delta
+        if self.pointer_captured {
+            Vec2::ZERO
+        } else {
+            self.cursor_delta
+        }
     }
-    /// Колесо мыши за кадр (строки; от себя — положительная).
+    /// Колесо мыши за кадр (строки; от себя — положительная). Над интерфейсом — ноль.
     pub fn scroll(&self) -> f32 {
-        self.scroll
+        if self.pointer_free() {
+            self.scroll
+        } else {
+            0.0
+        }
     }
-    /// Прокрутка двумя пальцами по тачпаду за кадр (пиксели).
+    /// Прокрутка двумя пальцами по тачпаду за кадр (пиксели). Над интерфейсом — ноль.
     pub fn trackpad_scroll(&self) -> Vec2 {
-        self.trackpad_scroll
+        if self.pointer_free() {
+            self.trackpad_scroll
+        } else {
+            Vec2::ZERO
+        }
     }
     /// Щипок на тачпаде за кадр (изменение масштаба; раздвинуть пальцы — положительное).
+    /// Над интерфейсом — ноль.
     pub fn trackpad_pinch(&self) -> f32 {
-        self.trackpad_pinch
+        if self.pointer_free() {
+            self.trackpad_pinch
+        } else {
+            0.0
+        }
+    }
+
+    /// Указатель не занят интерфейсом: не над ним и не держится нажатием, начатым на нём.
+    pub fn pointer_free(&self) -> bool {
+        !self.pointer_blocked && !self.pointer_captured
+    }
+
+    /// Интерфейс: указатель над ним в этом кадре. Нажатие этого кадра захватывает указатель
+    /// до отпускания всех кнопок. Вызывать в [`PointerSystems`].
+    pub fn block_pointer(&mut self) {
+        self.pointer_blocked = true;
+        if !self.buttons_pressed.is_empty() {
+            self.pointer_captured = true;
+        }
+    }
+
+    /// Кнопка удерживается — без учёта интерфейса (для самого интерфейса).
+    pub fn button_down_raw(&self, button: MouseButton) -> bool {
+        self.buttons_down.contains(&button)
+    }
+    /// Кнопка нажата в этом кадре — без учёта интерфейса.
+    pub fn button_pressed_raw(&self, button: MouseButton) -> bool {
+        self.buttons_pressed.contains(&button)
+    }
+    /// Кнопка отпущена в этом кадре — без учёта интерфейса.
+    pub fn button_released_raw(&self, button: MouseButton) -> bool {
+        self.buttons_released.contains(&button)
+    }
+    /// Колесо за кадр — без учёта интерфейса.
+    pub fn scroll_raw(&self) -> f32 {
+        self.scroll
     }
     /// Касания, кроме захваченных экранными элементами.
     pub fn touches(&self) -> impl Iterator<Item = &Touch> {
@@ -155,19 +225,32 @@ impl Input {
         self.touches.get(&id).map(|t| t.position)
     }
 
-    /// Начатые в этом кадре и не захваченные: (номер, положение).
-    pub(crate) fn new_touches(&self) -> impl Iterator<Item = (u64, Vec2)> + '_ {
+    /// Касание с номером `id` ещё на экране.
+    pub fn touch_active(&self, id: u64) -> bool {
+        self.has_touch(id)
+    }
+
+    /// Где касание `id` (физические пиксели).
+    pub fn touch_at(&self, id: u64) -> Option<Vec2> {
+        self.touch_position(id)
+    }
+
+    /// Начатые в этом кадре и не захваченные: (номер, положение). Для экранного управления
+    /// и интерфейса — кто первый захватил, того и касание.
+    pub fn new_touches(&self) -> impl Iterator<Item = (u64, Vec2)> + '_ {
         self.started
             .iter()
             .filter(|id| !self.captured.contains(id))
             .filter_map(|&id| self.touch_position(id).map(|p| (id, p)))
     }
 
-    pub(crate) fn capture(&mut self, id: u64) {
+    /// Захватить касание: `touches`, `drag_delta`, `pinch_delta` его больше не видят.
+    pub fn capture(&mut self, id: u64) {
         self.captured.insert(id);
     }
 
-    pub(crate) fn release(&mut self, id: u64) {
+    /// Вернуть касание игре.
+    pub fn release(&mut self, id: u64) {
         self.captured.remove(&id);
     }
 
@@ -176,6 +259,12 @@ impl Input {
         self.keys_pressed.clear();
         self.keys_released.clear();
         self.buttons_pressed.clear();
+        self.buttons_released.clear();
+        self.pointer_blocked = false;
+        // Захват держится, пока нажата хоть одна кнопка
+        if self.buttons_down.is_empty() {
+            self.pointer_captured = false;
+        }
         self.cursor_delta = Vec2::ZERO;
         self.scroll = 0.0;
         self.trackpad_scroll = Vec2::ZERO;
@@ -212,6 +301,7 @@ impl Input {
                 pressed: false,
             } => {
                 self.buttons_down.remove(&button);
+                self.buttons_released.insert(button);
             }
             InputEvent::CursorMoved { x, y } => {
                 let position = Vec2::new(x, y);
@@ -295,5 +385,56 @@ mod tests {
             y: 0.0,
         });
         assert_eq!(input.pinch_delta(), Some(50.0));
+    }
+
+    fn press(input: &mut Input, pressed: bool) {
+        input.apply(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        });
+    }
+
+    #[test]
+    fn pointer_over_ui_is_hidden_from_game_until_release() {
+        let mut input = Input::default();
+        input.apply(InputEvent::CursorMoved { x: 10.0, y: 10.0 });
+        press(&mut input, true);
+        input.apply(InputEvent::MouseWheel { lines: 2.0 });
+        // Интерфейс сказал: указатель над ним
+        input.block_pointer();
+        assert!(input.button_pressed_raw(MouseButton::Left));
+        assert!(!input.button_pressed(MouseButton::Left) && !input.button_down(MouseButton::Left));
+        assert_eq!(input.scroll(), 0.0);
+        assert_eq!(input.scroll_raw(), 2.0);
+
+        // Следующий кадр: курсор ушёл с интерфейса, кнопка ещё нажата — тащим ползунок
+        input.begin_frame();
+        input.apply(InputEvent::CursorMoved { x: 50.0, y: 10.0 });
+        assert!(
+            !input.button_down(MouseButton::Left),
+            "захват держится до отпускания"
+        );
+        assert_eq!(input.cursor_delta(), Vec2::ZERO);
+
+        press(&mut input, false);
+        assert!(input.button_released_raw(MouseButton::Left));
+        input.begin_frame();
+        input.apply(InputEvent::CursorMoved { x: 60.0, y: 10.0 });
+        assert!(input.pointer_free());
+        assert_eq!(input.cursor_delta(), Vec2::new(10.0, 0.0));
+    }
+
+    #[test]
+    fn drag_started_in_game_is_not_stolen() {
+        let mut input = Input::default();
+        input.apply(InputEvent::CursorMoved { x: 10.0, y: 10.0 });
+        press(&mut input, true);
+        assert!(input.button_pressed(MouseButton::Left));
+        // Камеру крутят и заводят курсор на панель: кнопка уже держалась — не захват
+        input.begin_frame();
+        input.apply(InputEvent::CursorMoved { x: 30.0, y: 10.0 });
+        input.block_pointer();
+        assert!(input.button_down(MouseButton::Left));
+        assert_eq!(input.cursor_delta(), Vec2::new(20.0, 0.0));
     }
 }

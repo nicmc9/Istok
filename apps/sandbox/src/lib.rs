@@ -5,6 +5,7 @@
 
 mod camera;
 mod character;
+mod game_ui;
 mod physics;
 mod save;
 mod scenes;
@@ -26,6 +27,7 @@ pub fn run(launch: LaunchContext) -> Result<(), PlatformError> {
         .add_plugin(RapierPhysicsPlugin)
         .add_plugin(RenderPlugin)
         .add_plugin(TextPlugin)
+        .add_plugin(UiPlugin)
         .add_plugin(SerializePlugin)
         .add_plugin(DebugPlugin)
         .add_plugin(ConsolePlugin)
@@ -68,7 +70,7 @@ impl Plugin for SandboxPlugin {
             .register_cvar(&scenes::ORCS)
             .insert_resource(ClearColor(Color::rgb(0.05, 0.06, 0.08)))
             .init_resource::<FrameStats>()
-            .add_systems(Stage::Startup, scenes::setup)
+            .add_systems(Stage::Startup, (scenes::setup, game_ui::setup))
             .add_systems(
                 Stage::Update,
                 (
@@ -87,6 +89,7 @@ impl Plugin for SandboxPlugin {
                     scenes::toggle_retarget,
                     character::read_input,
                     camera::orbit_camera,
+                    game_ui::ui_demo,
                     report_stats,
                     update_hud,
                     physics::despawn_fallen,

@@ -99,44 +99,8 @@ pub(crate) fn extract_text(
         if !layout.matches(&atlas) || !is_visible(entity, &visibility) {
             continue;
         }
-        let color = linear_rgba(text.color);
-        // Обводка: доля em → единицы SDF (0.5 значения = SPREAD пикселей растеризации)
-        #[allow(clippy::cast_precision_loss)]
-        let outline = text.outline.map_or([0.0; 4], |o| {
-            let width = (o.width * SDF_PX / (2.0 * SPREAD as f32)).clamp(0.0, 0.45);
-            let c = linear_rgba(o.color);
-            [c[0], c[1], c[2], width]
-        });
         let push = |out: &mut Vec<TextVertex>, corner: &dyn Fn(Vec2) -> ([f32; 4], [f32; 2])| {
-            for glyph in &layout.glyphs {
-                let (a, b) = (glyph.min, glyph.max);
-                let (u0, v0, u1, v1) = (
-                    glyph.uv_min[0],
-                    glyph.uv_min[1],
-                    glyph.uv_max[0],
-                    glyph.uv_max[1],
-                );
-                // Два треугольника; верх глифа (max.y) — верх в атласе (uv_min.y)
-                let quad = [
-                    (Vec2::new(a.x, b.y), [u0, v0]),
-                    (Vec2::new(a.x, a.y), [u0, v1]),
-                    (Vec2::new(b.x, a.y), [u1, v1]),
-                    (Vec2::new(a.x, b.y), [u0, v0]),
-                    (Vec2::new(b.x, a.y), [u1, v1]),
-                    (Vec2::new(b.x, b.y), [u1, v0]),
-                ];
-                let kind = if glyph.color { COLOR_GLYPH } else { 0.0 };
-                for (point, uv) in quad {
-                    let (mut position, offset) = corner(point);
-                    position[3] += kind;
-                    out.push(TextVertex {
-                        position,
-                        offset_uv: [offset[0], offset[1], uv[0], uv[1]],
-                        color,
-                        outline,
-                    });
-                }
-            }
+            push_glyphs(out, text, layout, corner);
         };
         match text.mode {
             TextMode::World => {
@@ -160,8 +124,78 @@ pub(crate) fn extract_text(
                     ([px.x, px.y, 0.0, MODE_SCREEN], [0.0, 0.0])
                 });
             }
+            // Его рисует проход интерфейса (`game_ui`): в порядке панелей и с обрезкой
+            TextMode::Ui => {}
         }
     }
+}
+
+/// Вершины глифов свёрстанного текста. `corner` переводит точку блока (единицы текста,
+/// Y вверх, от точки привязки) в позицию вершины и сдвиг.
+fn push_glyphs(
+    out: &mut Vec<TextVertex>,
+    text: &Text,
+    layout: &TextLayout,
+    corner: &dyn Fn(Vec2) -> ([f32; 4], [f32; 2]),
+) {
+    let color = linear_rgba(text.color);
+    // Обводка: доля em → единицы SDF (0.5 значения = SPREAD пикселей растеризации)
+    #[allow(clippy::cast_precision_loss)]
+    let outline = text.outline.map_or([0.0; 4], |o| {
+        let width = (o.width * SDF_PX / (2.0 * SPREAD as f32)).clamp(0.0, 0.45);
+        let c = linear_rgba(o.color);
+        [c[0], c[1], c[2], width]
+    });
+    for glyph in &layout.glyphs {
+        let (a, b) = (glyph.min, glyph.max);
+        let (u0, v0, u1, v1) = (
+            glyph.uv_min[0],
+            glyph.uv_min[1],
+            glyph.uv_max[0],
+            glyph.uv_max[1],
+        );
+        // Два треугольника; верх глифа (max.y) — верх в атласе (uv_min.y)
+        let quad = [
+            (Vec2::new(a.x, b.y), [u0, v0]),
+            (Vec2::new(a.x, a.y), [u0, v1]),
+            (Vec2::new(b.x, a.y), [u1, v1]),
+            (Vec2::new(a.x, b.y), [u0, v0]),
+            (Vec2::new(b.x, a.y), [u1, v1]),
+            (Vec2::new(b.x, b.y), [u1, v0]),
+        ];
+        let kind = if glyph.color { COLOR_GLYPH } else { 0.0 };
+        for (point, uv) in quad {
+            let (mut position, offset) = corner(point);
+            position[3] += kind;
+            out.push(TextVertex {
+                position,
+                offset_uv: [offset[0], offset[1], uv[0], uv[1]],
+                color,
+                outline,
+            });
+        }
+    }
+}
+
+/// Глифы текста интерфейса (ИГ-09а): `anchor` — точка привязки блока в пикселях цели
+/// (Y вниз). Возвращает, сколько вершин добавлено (0 — текст свёрстан для старого атласа).
+pub(crate) fn push_ui_text(
+    out: &mut Vec<TextVertex>,
+    text: &Text,
+    layout: &TextLayout,
+    atlas: &GlyphAtlas,
+    anchor: Vec2,
+    pixels_per_point: f32,
+) -> usize {
+    if !layout.matches(atlas) {
+        return 0;
+    }
+    let before = out.len();
+    push_glyphs(out, text, layout, &|p| {
+        let px = anchor + Vec2::new(p.x, -p.y) * pixels_per_point;
+        ([px.x, px.y, 0.0, MODE_SCREEN], [0.0, 0.0])
+    });
+    out.len() - before
 }
 
 // ---------- рендер ----------
@@ -195,6 +229,8 @@ pub(crate) struct TextRenderer {
     /// Кодировать sRGB в шейдере (цель без sRGB-формата, не HDR).
     encode: HashMap<TextLayer, bool>,
     vertices: Option<(wgpu::Buffer, u64)>,
+    /// Глифы интерфейса игры (ИГ-09а): свой буфер — их рисует проход интерфейса.
+    ui_vertices: Option<(wgpu::Buffer, u64)>,
     /// Где в буфере вершины каждого слоя.
     ranges: HashMap<TextLayer, std::ops::Range<u32>>,
 }
@@ -283,6 +319,7 @@ impl TextRenderer {
             targets,
             encode,
             vertices: None,
+            ui_vertices: None,
             ranges: HashMap::new(),
         };
         renderer.create_bind_groups(device);
@@ -349,6 +386,20 @@ impl TextRenderer {
         size: (u32, u32),
     ) {
         self.ranges.clear();
+        // Параметры кадра — всегда: ими пользуется и текст интерфейса игры
+        #[allow(clippy::cast_precision_loss)]
+        for (layer, buffer) in &self.uniforms {
+            let uniform = TextUniform {
+                view_proj: view_proj.to_cols_array_2d(),
+                screen: [
+                    size.0 as f32,
+                    size.1 as f32,
+                    if self.encode[layer] { 1.0 } else { 0.0 },
+                    0.0,
+                ],
+            };
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
+        }
         let total = frame.world.len() + frame.overlay.len();
         if total == 0 {
             return;
@@ -378,19 +429,51 @@ impl TextRenderer {
         self.ranges.insert(TextLayer::World, 0..world);
         self.ranges
             .insert(TextLayer::Overlay, world..world + overlay);
-        #[allow(clippy::cast_precision_loss)]
-        for (layer, buffer) in &self.uniforms {
-            let uniform = TextUniform {
-                view_proj: view_proj.to_cols_array_2d(),
-                screen: [
-                    size.0 as f32,
-                    size.1 as f32,
-                    if self.encode[layer] { 1.0 } else { 0.0 },
-                    0.0,
-                ],
-            };
-            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
+    }
+
+    /// Вершины глифов интерфейса игры (после `prepare`: параметры кадра уже записаны).
+    pub fn prepare_ui(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        glyphs: &[TextVertex],
+    ) {
+        if glyphs.is_empty() {
+            return;
         }
+        let bytes = std::mem::size_of_val(glyphs) as u64;
+        if self
+            .ui_vertices
+            .as_ref()
+            .is_none_or(|(_, capacity)| *capacity < bytes)
+        {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("game_ui_glyphs"),
+                size: bytes.next_power_of_two(),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.ui_vertices = Some((buffer, bytes.next_power_of_two()));
+        }
+        if let Some((buffer, _)) = &self.ui_vertices {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(glyphs));
+        }
+    }
+
+    /// Глифы интерфейса `range` в чужом проходе (интерфейса игры): шейдер и атлас — экранного
+    /// текста, обрезку ставит проход.
+    pub fn draw_ui(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        let (Some((buffer, _)), Some(pipeline), Some(group)) = (
+            &self.ui_vertices,
+            self.pipelines.get(&TextLayer::Overlay),
+            self.bind_groups.get(&TextLayer::Overlay),
+        ) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.draw(range, 0..1);
     }
 
     /// Есть ли что рисовать в этом слое (после `prepare`).

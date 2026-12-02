@@ -354,6 +354,7 @@ impl Plugin for RenderPlugin {
                     crate::extract::sync_assets,
                     sync_shaders,
                     crate::text::extract_text,
+                    crate::game_ui::extract_game_ui,
                     crate::sprites::extract_sprites,
                     crate::decals::extract_decals,
                     crate::particles::extract_particles,

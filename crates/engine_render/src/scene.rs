@@ -733,6 +733,11 @@ impl SceneRenderer {
         self.textures.remove(&id);
     }
 
+    /// Белая текстура (sRGB): у прямоугольника без картинки цвет — только множитель.
+    pub(crate) fn white_view(&self) -> &wgpu::TextureView {
+        &self.white_srgb
+    }
+
     pub(crate) fn image_view(&self, id: AssetId<Image>) -> Option<&wgpu::TextureView> {
         self.textures.get(&id).map(|texture| &texture.view)
     }

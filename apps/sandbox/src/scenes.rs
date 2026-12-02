@@ -18,7 +18,7 @@ use crate::camera::OrbitCamera;
 pub static SCENE: CVar<CVarString> = CVar::new(
     "sandbox.scene",
     Cow::Borrowed("showcase"),
-    "Сцена: showcase, character, orcs, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
+    "Сцена: showcase, ui, character, orcs, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
 );
 
 pub static ORCS: CVar<u32> = CVar::new(

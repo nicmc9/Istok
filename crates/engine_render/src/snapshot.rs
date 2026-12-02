@@ -32,6 +32,8 @@ pub(crate) struct FrameSnapshot {
     pub morphs: Vec<f32>,
     pub prev_morphs: Vec<f32>,
     pub ui: crate::ui::UiFrame,
+    /// Интерфейс игры (ИГ-09а): панели и глифы элементов по порядку.
+    pub game_ui: crate::game_ui::GameUiFrame,
     /// Вершины глифов текста (в мире и поверх кадра).
     pub text: crate::text::TextFrame,
     /// Спрайты и их ортографическая камера.

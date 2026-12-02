@@ -18,6 +18,7 @@ engine_assets = { workspace = true }
 engine_scene = { workspace = true }
 engine_2d = { workspace = true }
 engine_text = { workspace = true }
+engine_ui = { workspace = true }
 engine_input = { workspace = true }
 wgpu = { workspace = true }
 tracing = { workspace = true }

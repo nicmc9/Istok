@@ -29,6 +29,11 @@ use engine_ecs::prelude::*;
 pub use atlas::{ATLAS_BYTES_PER_PIXEL, AtlasChanges, AtlasUpdate, GlyphAtlas, SDF_PX, SPREAD};
 pub use font::{Font, FontLoader};
 pub use layout::TextSystem;
+
+/// Вёрстка текстов (`PostUpdate`). После неё известен размер каждого блока (`TextLayout`):
+/// вёрстка интерфейса идёт `.after(TextSystems)`.
+#[derive(engine_ecs::prelude::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TextSystems;
 pub use text::{Outline, PlacedGlyph, Text, TextAlign, TextLayout, TextMode};
 
 /// Подключает текст. Требует `AssetPlugin`.
@@ -44,7 +49,9 @@ impl Plugin for TextPlugin {
             .add_systems(
                 Stage::PostUpdate,
                 // [Rust] `.chain()` — системы кортежа выполняются строго по порядку
-                (layout::register_fonts, layout::layout_texts).chain(),
+                (layout::register_fonts, layout::layout_texts)
+                    .chain()
+                    .in_set(TextSystems),
             );
     }
 }

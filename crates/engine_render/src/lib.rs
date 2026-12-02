@@ -17,6 +17,7 @@ mod decals;
 mod events;
 mod extract;
 mod frontend;
+mod game_ui;
 mod gpu;
 mod gpu_timer;
 mod graph;

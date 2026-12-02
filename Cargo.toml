@@ -35,6 +35,7 @@ engine_audio = { path = "crates/engine_audio" }
 engine_audio_kira = { path = "crates/engine_audio_kira" }
 engine_serialize = { path = "crates/engine_serialize" }
 engine_bridge = { path = "crates/engine_bridge" }
+engine_ui = { path = "crates/engine_ui" }
 
 # Сторонние (описание каждого — docs/crates.md)
 winit = "0.30.13"

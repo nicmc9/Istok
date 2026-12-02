@@ -96,6 +96,8 @@ pub(crate) struct Renderer {
     text: Option<TextRenderer>,
     /// Спрайты; `None` — шейдер не собрался (ошибка в логе).
     sprites: Option<crate::sprites::SpriteRenderer>,
+    /// Интерфейс игры (ИГ-09а).
+    game_ui: Option<crate::game_ui::GameUiRenderer>,
     /// Частицы; `None` — шейдер не собрался.
     particles: Option<crate::particles::ParticleRenderer>,
     /// Декали; `None` — шейдер не собрался.
@@ -149,6 +151,7 @@ impl Renderer {
             ui: None,
             text: None,
             sprites: None,
+            game_ui: None,
             particles: None,
             decals: None,
             ui_free: Vec::new(),
@@ -377,6 +380,7 @@ impl Renderer {
         self.post = None;
         self.text = None;
         self.sprites = None;
+        self.game_ui = None;
         self.particles = None;
         self.decals = None;
         self.ui = None;
@@ -539,6 +543,10 @@ impl Renderer {
         )
         .inspect_err(|error| tracing::error!("Текст недоступен: {error}"))
         .ok();
+        self.game_ui =
+            crate::game_ui::GameUiRenderer::new(&gpu.device, &self.shader_sources, view_format)
+                .inspect_err(|error| tracing::error!("Интерфейс игры недоступен: {error}"))
+                .ok();
         self.sprites = crate::sprites::SpriteRenderer::new(
             &gpu.device,
             &self.shader_sources,
@@ -690,6 +698,8 @@ impl Renderer {
                     // Экранный текст и подписи над точками посчитаны для главной камеры:
                     // в кадре со своего ракурса они встали бы мимо и дали ложную разницу
                     copy.text.overlay.clear();
+                    // И интерфейс игры: кадр — сцена для «было / стало», не экран
+                    copy.game_ui.clear();
                     replaced = copy;
                     &replaced
                 }
@@ -734,6 +744,7 @@ impl Renderer {
                 self.sprites.as_mut(),
                 self.particles.as_mut(),
                 self.decals.as_mut(),
+                self.game_ui.as_mut(),
                 None, // интерфейс не снимаем: кадр сцены, а не экрана
                 &mut self.pool,
             );
@@ -825,6 +836,7 @@ impl Renderer {
             self.sprites.as_mut(),
             self.particles.as_mut(),
             self.decals.as_mut(),
+            self.game_ui.as_mut(),
             self.ui.as_mut(),
             &mut self.pool,
         );
@@ -1020,6 +1032,7 @@ fn execute_graph(
     mut sprites: Option<&mut crate::sprites::SpriteRenderer>,
     mut particles: Option<&mut crate::particles::ParticleRenderer>,
     mut decals: Option<&mut crate::decals::DecalRenderer>,
+    mut game_ui: Option<&mut crate::game_ui::GameUiRenderer>,
     mut ui: Option<&mut egui_wgpu::Renderer>,
     pool: &mut crate::graph::TexturePool,
 ) -> (crate::scene::DrawStats, Vec<wgpu::CommandBuffer>) {
@@ -1166,6 +1179,17 @@ fn execute_graph(
     }
     if text.as_ref().is_some_and(|t| t.has(TextLayer::Overlay)) {
         graph.add_pass(PassKind::TextOverlay, &[], &[target]);
+    }
+    // Интерфейс игры (ИГ-09а): поверх экранного текста, под отладочным egui
+    let game_ui_frame = &frame.snapshot.game_ui;
+    if !game_ui_frame.is_empty()
+        && let Some(game_ui) = game_ui.as_deref_mut()
+    {
+        game_ui.prepare(&gpu.device, &gpu.queue, game_ui_frame, size);
+        if let Some(text) = text.as_deref_mut() {
+            text.prepare_ui(&gpu.device, &gpu.queue, game_ui_frame.glyphs());
+        }
+        graph.add_pass(PassKind::GameUi, &[], &[target]);
     }
     // Интерфейс читает цель (рисует поверх), поэтому идёт после всех, кто её пишет
     graph.add_pass(PassKind::Ui, &[target], &[target]);
@@ -1400,6 +1424,19 @@ fn execute_graph(
             PassKind::TextOverlay => {
                 if let Some(text) = text.as_deref() {
                     text.render(encoder, TextLayer::Overlay, frame.view, None);
+                }
+            }
+            PassKind::GameUi => {
+                if let Some(game_ui) = game_ui.as_deref() {
+                    game_ui.render(
+                        &gpu.device,
+                        encoder,
+                        frame.view,
+                        size,
+                        &frame.snapshot.game_ui,
+                        scene,
+                        text.as_deref(),
+                    );
                 }
             }
             PassKind::Ui => {

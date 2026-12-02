@@ -21,6 +21,10 @@ pub enum TextMode {
     /// часов и системных панелей; на desktop это угол окна). `Transform` не нужен.
     /// Счётчики, подсказки, HUD.
     Screen { position: Vec2 },
+    /// Текст элемента интерфейса игры (ИГ-09а, `engine_ui`): место задаёт вёрстка
+    /// интерфейса, рисует его проход интерфейса — в общем порядке с панелями и с обрезкой.
+    /// Размер — в точках. `Transform` не нужен.
+    Ui,
 }
 
 /// Обводка вокруг букв (читаемость на пёстром фоне).
@@ -103,6 +107,15 @@ impl Text {
             align: TextAlign::Left,
             anchor: Vec2::ZERO,
             mode: TextMode::Screen { position },
+            ..Self::new(content, size)
+        }
+    }
+
+    /// Текст элемента интерфейса (ИГ-09а): ставится вместе с `UiNode` из `engine_ui`.
+    /// Блок по умолчанию — по центру элемента.
+    pub fn ui(content: impl Into<String>, size: f32) -> Self {
+        Self {
+            mode: TextMode::Ui,
             ..Self::new(content, size)
         }
     }
