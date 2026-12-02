@@ -211,8 +211,19 @@ impl<T: Asset> Assets<T> {
         });
     }
 
+    /// Загрузка не удалась. Если значение уже было (перезагрузка файла с ошибкой), оно
+    /// остаётся в силе: правка с опечаткой не должна убирать из игры рабочие данные, шейдер
+    /// или текстуру. Ошибку видно в логе, в `AssetEvent::Failed` и в статусе сервера.
     pub(crate) fn set_failed(&mut self, id: AssetId<T>, error: AssetError) {
-        *self.slot_entry(id) = Some(Slot {
+        let entry = self.slot_entry(id);
+        if let Some(slot) = entry
+            && slot.generation == id.generation
+            && slot.value.is_some()
+        {
+            tracing::warn!("Перезагрузка не удалась — в силе прежнее значение: {error}");
+            return;
+        }
+        *entry = Some(Slot {
             generation: id.generation,
             status: AssetStatus::Failed(error),
             value: None,

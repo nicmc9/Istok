@@ -2,6 +2,7 @@
 
 mod animation;
 mod compress;
+mod data;
 mod gltf;
 mod image;
 mod ktx2;
@@ -13,6 +14,7 @@ pub use self::animation::{
     Keys, MorphTrack, PropertyTrack, SpriteFrame, SpriteTrack, Value,
 };
 pub use self::compress::{Channel, PackedCurve, compress, skeleton_height};
+pub use self::data::{DataLoader, parse as parse_data};
 pub use self::gltf::{
     AlphaMode, Gltf, GltfLoader, Material, Mesh, MorphTarget, Node, Primitive, Skin,
 };

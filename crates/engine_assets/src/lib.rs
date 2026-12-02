@@ -220,6 +220,9 @@ impl Plugin for AssetPlugin {
 pub trait AssetAppExt {
     fn init_asset<T: Asset>(&mut self) -> &mut Self;
     fn register_loader<L: AssetLoader>(&mut self, loader: L) -> &mut Self;
+    /// Данные проекта (ИГ-11): `T` из RON или JSON — `server.load::<T>("data/x.ron")`.
+    /// Подробно — [`formats::DataLoader`].
+    fn add_data_asset<T: Asset + serde::de::DeserializeOwned>(&mut self) -> &mut Self;
 }
 
 impl AssetAppExt for App {
@@ -243,6 +246,10 @@ impl AssetAppExt for App {
             .resource::<AssetServer>()
             .register_loader(loader);
         self
+    }
+
+    fn add_data_asset<T: Asset + serde::de::DeserializeOwned>(&mut self) -> &mut Self {
+        self.register_loader(formats::DataLoader::<T>::default())
     }
 }
 
