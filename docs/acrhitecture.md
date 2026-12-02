@@ -49,8 +49,8 @@
 | Тема | Решение |
 |------|---------|
 | Язык | Только Rust, без смешивания с C++ |
-| Графика | `wgpu`. WebGPU, Vulkan, Metal и GLES 3.2. Один путь рендера, WebGL2 не поддерживаем |
-| Платформы | macOS, Linux, Android, iOS, Web (wasm); Windows — итерация 5 (D9) |
+| Графика | `wgpu`. WebGPU, Vulkan, Metal и GLES 3.2; на Windows ещё DX12 — запасной к Vulkan (D9). Один путь рендера, WebGL2 не поддерживаем |
+| Платформы | macOS, Linux, Windows, Android, iOS, Web (wasm) |
 | ECS | `bevy_ecs` за модулем `engine::ecs` |
 | 2D / 3D | Оба, как отдельные плагины. Выбирает проект |
 | Потоки | Отдельный поток рендера с первой итерации |

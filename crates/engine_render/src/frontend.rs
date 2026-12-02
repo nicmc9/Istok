@@ -73,7 +73,7 @@ pub static RENDER_MODE: CVar<RenderMode> = CVar::new(
 pub static RENDER_BACKEND: CVar<CVarString> = CVar::new(
     "render.backend",
     Cow::Borrowed("auto"),
-    "Графический API: auto, vulkan, metal, gl, webgpu",
+    "Графический API: auto, vulkan, metal, dx12, gl, webgpu",
 )
 .with_flags(CVarFlags::STARTUP);
 
@@ -208,6 +208,7 @@ fn backends() -> wgpu::Backends {
     match RENDER_BACKEND.get().as_ref() {
         "vulkan" => wgpu::Backends::VULKAN,
         "metal" => wgpu::Backends::METAL,
+        "dx12" => wgpu::Backends::DX12,
         "gl" => wgpu::Backends::GL,
         "webgpu" => wgpu::Backends::BROWSER_WEBGPU,
         other => {
@@ -218,6 +219,11 @@ fn backends() -> wgpu::Backends {
                 wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::BROWSER_WEBGPU;
             if cfg!(target_os = "android") {
                 backends |= wgpu::Backends::GL; // GLES 3.2 (решение D3)
+            }
+            // Windows (D9): Vulkan — тот же путь, что на Linux и Android; DX12 — когда Vulkan
+            // нет. При равном типе GPU wgpu берёт Vulkan: он раньше в его порядке бэкендов
+            if cfg!(windows) {
+                backends |= wgpu::Backends::DX12;
             }
             backends
         }

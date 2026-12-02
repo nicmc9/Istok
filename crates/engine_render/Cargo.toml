@@ -28,5 +28,10 @@ basisu = { workspace = true }
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
 
+# DX12 — запасной бэкенд Windows (D9): когда Vulkan нет, в том числе программный WARP
+# на машинах без GPU. На других платформах не собирается.
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
+
 [dev-dependencies]
 engine_net = { workspace = true }

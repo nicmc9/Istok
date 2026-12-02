@@ -52,7 +52,7 @@ triple_buffer = "9.0.1"
 bumpalo = "3.20.3"
 # Опциональный глобальный аллокатор. Не в default: на Web не используется, на мобильных тянет C
 mimalloc = "0.1.52"
-# Без dx12 (Windows не целевая платформа) и webgl (решение D3: на Web только WebGPU)
+# Без webgl (решение D3: на Web только WebGPU). DX12 включает engine_render только на Windows (D9)
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "gles", "wgsl", "webgpu"] }
 # С рефлексией (решение D7: сцены, будущий редактор), без backtrace
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std", "async_executor", "bevy_reflect", "serialize"] }

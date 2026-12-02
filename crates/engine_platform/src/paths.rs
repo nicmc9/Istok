@@ -27,6 +27,14 @@ fn platform_cache_dir() -> Option<PathBuf> {
     Some(base.join(APP_DIR))
 }
 
+#[cfg(target_os = "windows")]
+fn platform_cache_dir() -> Option<PathBuf> {
+    // %LOCALAPPDATA% — данные одного компьютера (в отличие от %APPDATA%, который
+    // переезжает с профилем пользователя по сети): кеш туда и кладут
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join(APP_DIR).join("cache"))
+}
+
 #[cfg(target_os = "ios")]
 fn platform_cache_dir() -> Option<PathBuf> {
     // HOME в iOS — контейнер приложения (песочница)

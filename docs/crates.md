@@ -57,7 +57,7 @@
 | `egui` 0.37, `egui-wgpu` | Интерфейс «немедленного режима» и его отрисовка через wgpu | Dear ImGui | Отладочный UI. `egui-wgpu` собран под тот же wgpu 30; фичи по умолчанию (WebGL) отключены. `egui-winit` не используется — ввод переводим из своих событий |
 | `cosmic-text` 0.19 | Вёрстка текста: шейпинг (лигатуры, кернинг, письмо справа налево), переносы строк, подбор шрифта для недостающих символов; растеризация глифов через `swash` | HarfBuzz + FreeType + ICU (или SDL_ttf) | Чистый Rust, работает на wasm и мобильных. Без фичи `fontconfig`: системные шрифты не ищем — движок загружает свои, результат одинаков на всех платформах |
 | `epaint_default_fonts` 0.37 | Шрифты egui (Ubuntu Light и др.) в виде байтов | — | Шрифт текста по умолчанию с кириллицей; уже был в бинарнике через egui, лишнего размера не добавляет |
-| `wgpu` 30 | Графический API поверх Vulkan, Metal, GLES и WebGPU в браузере | Dawn / bgfx / Diligent Engine | Решение из README. Включены бэкенды Vulkan, Metal, GLES (Android) и WebGPU; DX12 и WebGL2 отключены |
+| `wgpu` 30 | Графический API поверх Vulkan, Metal, GLES и WebGPU в браузере | Dawn / bgfx / Diligent Engine | Решение из README. Включены бэкенды Vulkan, Metal, GLES (Android) и WebGPU; DX12 — только на Windows, запасной к Vulkan (D9); WebGL2 отключён |
 
 ## Физика
 

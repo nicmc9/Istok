@@ -1,4 +1,4 @@
-# CI: стиль кода и сборка на всех 5 платформах.
+# CI: стиль кода и сборка на всех 6 платформах.
 # Версия Rust и платформы берутся из rust-toolchain.toml.
 name: CI
 
@@ -33,6 +33,9 @@ jobs:
         include:
           - { name: Linux, os: ubuntu-latest }
           - { name: macOS, os: macos-latest }
+          # D9: GPU на раннере нет — wgpu берёт программный адаптер DX12 (WARP),
+          # тесты рендера идут на нём
+          - { name: Windows, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5

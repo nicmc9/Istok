@@ -30,7 +30,8 @@ cargo test --workspace
 ```
 
 Затронута платформа — собрать её (`docs/building.md`): Android — `./platforms/android/build.sh`,
-iOS — `cargo build -p sandbox --target aarch64-apple-ios-sim`, Web — `./platforms/web/build.sh`.
+iOS — `cargo build -p sandbox --target aarch64-apple-ios-sim`, Web — `./platforms/web/build.sh`,
+Windows — `./platforms/windows/check.sh` (только clippy, с Mac; сборку и тесты делает CI).
 Затронут рендер — тест картинок (`engine_render/tests/golden.rs`) и скриншот без окна:
 `cargo run -p sandbox -- --cvar render.headless=true --cvar render.screenshot=...`.
 Затронута скорость — бенчмарк до и после, числа в статус задачи.

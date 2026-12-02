@@ -12,6 +12,8 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked        # Web (верс
 ```
 
 Linux: `sudo apt install libasound2-dev pkg-config` (звук через ALSA).
+Windows: Visual Studio Build Tools с компонентом «Разработка классических приложений на C++»
+(компоновщик MSVC и Windows SDK) — rustup предложит их при установке.
 Android: Android SDK (platform 36; build-tools AGP докачает сам), NDK и JDK 17+. SDK ищется в
 `~/Library/Android/sdk`, иначе задайте `ANDROID_HOME` / `ANDROID_NDK_HOME`. Gradle ставить не нужно:
 в репозитории wrapper (`platforms/android/gradlew`), он скачает Gradle сам. iOS: Xcode.
@@ -48,10 +50,15 @@ Android: Android SDK (platform 36; build-tools AGP докачает сам), NDK
 
 | Платформа | Команда | Логи |
 |-----------|---------|------|
-| macOS / Linux | `cargo run -p sandbox` | терминал, уровень — `RUST_LOG=debug` |
+| macOS / Linux / Windows | `cargo run -p sandbox` | терминал, уровень — `RUST_LOG=debug` |
 | Android | `./platforms/android/build.sh --run` | `adb logcat -s engine` |
 | iOS-симулятор | `./platforms/ios/run_sim.sh` | терминал |
 | Web | `./platforms/web/build.sh --serve` → http://localhost:8000 | консоль браузера |
+
+На Windows графический API по умолчанию — Vulkan, если его драйвер есть, иначе DX12 (D9):
+`--cvar render.backend=dx12` — явно DX12. Без GPU (виртуальная машина, CI) DX12 даёт программный
+адаптер WARP: медленно, но рисует. Кеш сети — `%LOCALAPPDATA%\istok\cache`. Окно консоли
+у sandbox остаётся: в нём логи. Игре его прячут атрибутом `#![windows_subsystem = "windows"]` в `main.rs`.
 
 ### Настройки (CVar)
 
@@ -199,6 +206,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo ndk -t arm64-v8a clippy --workspace --all-targets -- -D warnings   # нужен компилятор NDK
 cargo clippy --workspace --all-targets --target aarch64-apple-ios -- -D warnings
 cargo clippy --workspace --lib --target wasm32-unknown-unknown -- -D warnings
+./platforms/windows/check.sh   # clippy под Windows с Mac или Linux, без MSVC (только проверка)
 cargo test --workspace
 cargo test -p engine_net -- --ignored   # реальная сеть
 cargo test -p engine_render --test golden   # сравнение картинок (без GPU — пропуск)
@@ -206,7 +214,9 @@ cargo bench -p engine_math -p engine_core -p engine_scene   # бенчмарки
 ```
 
 Под Linux локально на Mac не проверить: `ring` (TLS) содержит C-код, нужен компилятор
-для Linux. Эту сборку проверяет CI.
+для Linux. Эту сборку проверяет CI. Под Windows `check.sh` обходит то же самое заглушками
+заголовков C (объектные файлы при `check` не линкуются); сборку, тесты и запуск `.exe`
+проверяет задание Windows в CI.
 
 ## Структура репозитория
 
