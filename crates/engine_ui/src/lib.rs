@@ -31,16 +31,28 @@
 
 mod layout;
 mod pointer;
+mod screen;
+mod widgets;
 
-use engine_assets::Handle;
 use engine_assets::formats::Image;
+use engine_assets::{AssetAppExt, Handle};
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::*;
 use engine_input::PointerSystems;
 use engine_math::Vec2;
+use serde::Deserialize;
 
-/// Размер по одной оси.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
+pub use screen::{
+    ButtonDesc, PanelDesc, ScreenNode, StyleDesc, TextDesc, UiScreen, UiScreenRoot, UiStyleSheet,
+    spawn_screen,
+};
+pub use widgets::{
+    TOOLTIP_DELAY, UiBar, UiButtonColors, UiHover, UiIgnorePointer, UiScroll, UiTooltip,
+    UiWorldAnchor,
+};
+
+/// Размер по одной оси. В RON: `Auto`, `Px(40.0)`, `Percent(0.5)`, `Fill`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect, Deserialize)]
 pub enum Val {
     /// По содержимому: дети, текст.
     #[default]
@@ -55,7 +67,7 @@ pub enum Val {
 }
 
 /// Где элемент в родителе-наложении (и корень — в безопасной зоне).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect, Deserialize)]
 pub enum Anchor {
     #[default]
     TopLeft,
@@ -88,7 +100,7 @@ impl Anchor {
 }
 
 /// Как раскладываются дети.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect, Deserialize)]
 pub enum Layout {
     /// Друг на друге, каждый — по своему якорю и сдвигу.
     #[default]
@@ -100,7 +112,7 @@ pub enum Layout {
 }
 
 /// Выравнивание детей поперёк строки или столбца.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect, Deserialize)]
 pub enum Align {
     #[default]
     Start,
@@ -110,8 +122,9 @@ pub enum Align {
     Stretch,
 }
 
-/// Отступы, точки.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
+/// Отступы, точки. В RON: `(left: 8.0, top: 8.0, right: 8.0, bottom: 8.0)`, отсутствующие — 0.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect, Deserialize)]
+#[serde(default)]
 pub struct Edges {
     pub left: f32,
     pub top: f32,
@@ -151,6 +164,10 @@ impl Edges {
 pub struct UiNode {
     pub width: Val,
     pub height: Val,
+    /// Предел ширины, точки: «заполнить» на телефоне — во всю ширину, на мониторе — не шире.
+    pub max_width: Option<f32>,
+    /// Предел высоты, точки.
+    pub max_height: Option<f32>,
     /// Где в родителе-наложении. В строке и столбце не действует.
     pub anchor: Anchor,
     /// Сдвиг от якоря, точки (Y вниз). В строке и столбце — дополнительный сдвиг.
@@ -174,6 +191,8 @@ impl Default for UiNode {
         Self {
             width: Val::Auto,
             height: Val::Auto,
+            max_width: None,
+            max_height: None,
             anchor: Anchor::TopLeft,
             offset: Vec2::ZERO,
             padding: Edges::default(),
@@ -240,6 +259,9 @@ pub struct UiPanel {
     pub image: Option<Handle<Image>>,
     /// Часть картинки: `[u0, v0, u1, v1]`.
     pub uv: [f32; 4],
+    /// 9-slice: края картинки в её пикселях, которые не растягиваются (рамка окна, кнопка
+    /// со скруглёнными углами). На экране край — столько же точек. `None` — растянуть целиком.
+    pub slice: Option<Edges>,
 }
 
 impl Default for UiPanel {
@@ -248,6 +270,7 @@ impl Default for UiPanel {
             color: [1.0; 4],
             image: None,
             uv: [0.0, 0.0, 1.0, 1.0],
+            slice: None,
         }
     }
 }
@@ -269,10 +292,13 @@ impl UiPanel {
 }
 
 /// Кнопка: состояние [`UiInteraction`], нажатие — сообщение [`UiClicked`], участвует в фокусе.
+/// Выключенная не нажимается и не получает фокус.
 #[derive(Component, Debug, Clone, Copy, Default, Reflect)]
 #[reflect(Component, Default)]
 #[require(UiInteraction)]
-pub struct UiButton;
+pub struct UiButton {
+    pub disabled: bool,
+}
 
 /// Состояние кнопки в этом кадре. Меняется, только когда меняется (детектор изменений
 /// не срабатывает зря).
@@ -284,11 +310,24 @@ pub enum UiInteraction {
     Hovered,
     /// Нажата и ещё не отпущена.
     Pressed,
+    /// Выключена (`UiButton::disabled`).
+    Disabled,
 }
 
 /// Кнопку нажали: отпустили над той же кнопкой, на которой нажимали (или Enter в фокусе).
-#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UiClicked(pub Entity);
+/// `name` — её `Name`, если есть: в экранах из RON кнопку узнают по имени, а не по сущности.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct UiClicked {
+    pub entity: Entity,
+    pub name: Option<String>,
+}
+
+impl UiClicked {
+    /// Нажата кнопка с этим именем.
+    pub fn is(&self, name: &str) -> bool {
+        self.name.as_deref() == Some(name)
+    }
+}
 
 /// Кнопка в фокусе клавиатуры (и геймпада, Б-27): Tab / стрелки — дальше, Enter — нажать.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -308,21 +347,47 @@ impl Plugin for UiPlugin {
         app.register_type::<UiNode>()
             .register_type::<UiPanel>()
             .register_type::<UiButton>()
+            .register_type::<UiButtonColors>()
+            .register_type::<UiBar>()
+            .register_type::<UiScroll>()
+            .register_type::<UiTooltip>()
+            .register_type::<UiIgnorePointer>()
+            .register_type::<UiWorldAnchor>()
             .register_type::<Val>()
             .register_type::<Anchor>()
             .register_type::<Layout>()
             .register_type::<Align>()
             .register_type::<Edges>()
             .init_resource::<UiFocus>()
+            .init_resource::<UiHover>()
+            .init_resource::<widgets::TooltipEntity>()
             .init_resource::<pointer::PointerState>()
             .init_resource::<layout::LayoutScratch>()
             .add_message::<UiClicked>()
             .add_systems(Stage::PreUpdate, pointer::ui_pointer.in_set(PointerSystems))
             .add_systems(
                 Stage::PostUpdate,
+                (widgets::apply_button_colors, widgets::show_tooltip)
+                    .before(engine_text::TextSystems),
+            )
+            .add_systems(
+                Stage::PostUpdate,
                 layout::layout_ui
                     .in_set(UiSystems)
-                    .after(engine_text::TextSystems),
+                    .after(engine_text::TextSystems)
+                    .after(engine_scene::propagate_transforms),
             );
+        // Экраны из файлов — если есть система ресурсов (в тестах вёрстки её может не быть)
+        if app
+            .world()
+            .contains_resource::<engine_assets::AssetServer>()
+        {
+            app.add_data_asset::<UiScreen>()
+                .add_data_asset::<UiStyleSheet>()
+                .add_systems(
+                    Stage::PostUpdate,
+                    screen::spawn_screens.before(engine_text::TextSystems),
+                );
+        }
     }
 }

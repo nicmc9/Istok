@@ -1,0 +1,18 @@
+// Главное меню (ИГ-09б): затемнение во весь экран и столбец кнопок посередине.
+(
+    style: "ui/game.style.ron",
+    root: (
+        width: Fill,
+        height: Fill,
+        panel: (color: (0.0, 0.0, 0.0, 0.55)),
+        children: [
+            (anchor: Center, layout: Column, gap: 10.0, align: Center, style: "window", padding: (left: 28.0, top: 20.0, right: 28.0, bottom: 24.0), children: [
+                (style: "title", text: (content: "Сага", size: 34.0)),
+                (name: "new_game", style: "button", text: (content: "Новая игра")),
+                (name: "continue", style: "button", text: (content: "Продолжить")),
+                (name: "settings", style: "button", text: (content: "Настройки"), button: (disabled: true)),
+                (name: "close_menu", style: "button", text: (content: "Закрыть")),
+            ]),
+        ],
+    ),
+)

@@ -27,6 +27,6 @@ pub use settings::{LOG_FILTER, SIM_HZ, SIM_MAX_STEPS, SIM_PAUSED};
 pub use stage::Stage;
 pub use time::{FixedTime, Time};
 pub use window::{
-    AppControl, AppLifecycle, LifecycleHook, MainWindow, PlatformInput, WINDOW_SAFE_AREA, Window,
-    WindowResized,
+    AppControl, AppLifecycle, LifecycleHook, MainWindow, PlatformInput, WINDOW_HEADLESS_SCALE,
+    WINDOW_SAFE_AREA, Window, WindowResized,
 };

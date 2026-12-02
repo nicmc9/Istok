@@ -11,7 +11,10 @@ use engine_math::Vec2;
 use engine_scene::Visibility;
 use engine_text::{Text, TextLayout, TextMode};
 
-use crate::{Align, Layout, UiNode, UiRect, Val};
+use engine_math::Mat4;
+use engine_scene::{Camera, GlobalTransform};
+
+use crate::{Align, Layout, UiNode, UiRect, UiScroll, UiWorldAnchor, Val};
 
 /// Рабочие списки вёрстки.
 #[derive(Resource, Default)]
@@ -22,6 +25,8 @@ pub(crate) struct LayoutScratch {
     roots: Vec<(i32, Entity)>,
     /// Ширина переноса текста, которую надо выставить (точки).
     wraps: Vec<(Entity, f32)>,
+    /// Списки: сдвиг в пределах и высота содержимого (точки).
+    scrolls: Vec<(Entity, f32, f32)>,
 }
 
 type Nodes<'w, 's> = Query<
@@ -39,18 +44,23 @@ type Nodes<'w, 's> = Query<
 struct Pass<'a, 'w, 's> {
     nodes: &'a Nodes<'w, 's>,
     texts: &'a Query<'w, 's, &'static mut Text>,
+    scrolls: &'a Query<'w, 's, &'static mut UiScroll>,
     scale: f32,
     order: u32,
 }
 
 /// Расставляет все элементы интерфейса.
-#[allow(clippy::needless_pass_by_value)] // параметры систем ECS
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)] // параметры систем ECS
 pub(crate) fn layout_ui(
     window: Res<Window>,
     nodes: Nodes,
     roots: Query<(Entity, Option<&ChildOf>), With<UiNode>>,
     mut rects: Query<&mut UiRect>,
     mut texts: Query<&'static mut Text>,
+    mut scrolls: Query<&'static mut UiScroll>,
+    anchors: Query<&UiWorldAnchor>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    targets: Query<&GlobalTransform>,
     mut scratch: ResMut<LayoutScratch>,
 ) {
     let _zone = tracing::trace_span!("layout_ui").entered();
@@ -71,6 +81,17 @@ pub(crate) fn layout_ui(
     let scratch = &mut *scratch;
     scratch.roots.clear();
     scratch.wraps.clear();
+    scratch.scrolls.clear();
+    // Камера кадра (с наименьшим `order`, как у рендера): для элементов над точками мира
+    #[allow(clippy::cast_precision_loss)]
+    let screen = Vec2::new(window.size.width as f32, window.size.height as f32);
+    let view_proj =
+        cameras
+            .iter()
+            .min_by_key(|(camera, _)| camera.order)
+            .map(|(camera, global)| {
+                camera.projection(screen.x / screen.y.max(1.0)) * global.0.inverse()
+            });
     for (entity, parent) in &roots {
         // Корень — элемент без родителя-элемента (родитель может быть обычной сущностью)
         if parent.is_some_and(|p| nodes.contains(p.parent())) {
@@ -79,13 +100,16 @@ pub(crate) fn layout_ui(
         let layer = nodes.get(entity).map_or(0, |(node, ..)| node.layer);
         scratch.roots.push((layer, entity));
     }
+    // При равном слое элементы над точками мира (полосы здоровья, метки) — под экранами:
+    // они часть сцены, окно диалога должно их закрывать
     scratch
         .roots
-        .sort_by_key(|&(layer, entity)| (layer, entity.index()));
+        .sort_by_key(|&(layer, entity)| (layer, !anchors.contains(entity), entity.index()));
 
     let mut pass = Pass {
         nodes: &nodes,
         texts: &texts,
+        scrolls: &scrolls,
         scale,
         order: 0,
     };
@@ -95,8 +119,40 @@ pub(crate) fn layout_ui(
             continue;
         };
         let size = resolve(&pass, root, node, zone_size, zone_size);
-        let min = zone_min + node.anchor.fraction() * (zone_size - size) + node.offset;
-        arrange(&mut pass, &mut rects, scratch, root, min, size, None, true);
+        let (min, visible) = match anchors.get(root) {
+            // Над точкой мира: точка элемента `anchor` — в проекции цели
+            Ok(anchor) => match world_point(anchor, view_proj, &targets, screen) {
+                Some(point) => (
+                    point / scale - node.anchor.fraction() * size + node.offset,
+                    true,
+                ),
+                None => (Vec2::ZERO, false),
+            },
+            Err(_) => (
+                zone_min + node.anchor.fraction() * (zone_size - size) + node.offset,
+                true,
+            ),
+        };
+        let width_given = node.width != Val::Auto;
+        arrange(
+            &mut pass,
+            &mut rects,
+            scratch,
+            root,
+            (min, size, width_given),
+            None,
+            visible,
+        );
+    }
+    for &(entity, offset, content) in &scratch.scrolls {
+        // Точное сравнение намеренно: то же значение не пишем — список не считается изменённым
+        #[allow(clippy::float_cmp)]
+        if let Ok(mut scroll) = scrolls.get_mut(entity)
+            && (scroll.offset != offset || scroll.content != content)
+        {
+            scroll.offset = offset;
+            scroll.content = content;
+        }
     }
     // Перенос текста по ширине элемента: вёрстка текста увидит его в следующем кадре
     for &(entity, width) in &scratch.wraps {
@@ -106,6 +162,26 @@ pub(crate) fn layout_ui(
             text.max_width = Some(width);
         }
     }
+}
+
+/// Где на экране (физические пиксели) точка мира над целью. `None` — цели нет, камеры нет
+/// или точка за камерой.
+fn world_point(
+    anchor: &UiWorldAnchor,
+    view_proj: Option<Mat4>,
+    targets: &Query<&GlobalTransform>,
+    screen: Vec2,
+) -> Option<Vec2> {
+    let target = targets.get(anchor.target).ok()?;
+    let clip = view_proj? * (target.translation() + anchor.offset).extend(1.0);
+    if clip.w <= 1e-4 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    Some(Vec2::new(
+        f32::midpoint(ndc.x, 1.0) * screen.x,
+        (1.0 - ndc.y) * 0.5 * screen.y,
+    ))
 }
 
 /// Размер элемента в родителе с содержимым `available` (без «заполнить» в строке —
@@ -118,9 +194,18 @@ fn resolve(pass: &Pass, entity: Entity, node: &UiNode, available: Vec2, fill: Ve
         Val::Fill => fill.max(0.0),
         Val::Auto => auto(),
     };
-    Vec2::new(
+    let size = Vec2::new(
         axis(node.width, available.x, fill.x, &|| preferred().x),
         axis(node.height, available.y, fill.y, &|| preferred().y),
+    );
+    limit(node, size)
+}
+
+/// Размер с пределами `max_width` / `max_height`.
+fn limit(node: &UiNode, size: Vec2) -> Vec2 {
+    Vec2::new(
+        node.max_width.map_or(size.x, |max| size.x.min(max)),
+        node.max_height.map_or(size.y, |max| size.y.min(max)),
     )
 }
 
@@ -140,7 +225,7 @@ fn preferred(pass: &Pass, entity: Entity) -> Vec2 {
     };
     // Если оба размера заданы, содержимое считать незачем
     if let (Val::Px(w), Val::Px(h)) = (node.width, node.height) {
-        return Vec2::new(w.max(0.0), h.max(0.0));
+        return limit(node, Vec2::new(w.max(0.0), h.max(0.0)));
     }
     let mut content = Vec2::ZERO;
     if let Some(layout) = text_layout
@@ -179,7 +264,10 @@ fn preferred(pass: &Pass, entity: Entity) -> Vec2 {
         Layout::Overlay => {}
     }
     let content = content.max(flow) + node.padding.size();
-    Vec2::new(fixed(node.width, content.x), fixed(node.height, content.y))
+    limit(
+        node,
+        Vec2::new(fixed(node.width, content.x), fixed(node.height, content.y)),
+    )
 }
 
 /// Размер «заполнить» вдоль строки или столбца: место без детей с размером, без промежутков,
@@ -218,6 +306,49 @@ fn flow_fill(pass: &Pass, children: &[(i32, u32, Entity)], node: &UiNode, conten
     #[allow(clippy::cast_precision_loss)]
     let share = ((along(content) - fixed - gaps) / fills as f32).max(0.0);
     share
+}
+
+/// Дети-элементы в конец общего списка — по слою, при равном — в порядке `Children`.
+/// Возвращает их место в списке.
+fn collect_children(
+    pass: &Pass,
+    scratch: &mut LayoutScratch,
+    children: Option<&Children>,
+) -> (usize, usize) {
+    let start = scratch.children.len();
+    for (index, child) in children.into_iter().flatten().enumerate() {
+        if let Ok((child_node, ..)) = pass.nodes.get(*child) {
+            scratch.children.push((
+                child_node.layer,
+                u32::try_from(index).unwrap_or(u32::MAX),
+                *child,
+            ));
+        }
+    }
+    let end = scratch.children.len();
+    scratch.children[start..end].sort_unstable_by_key(|&(layer, index, _)| (layer, index));
+    (start, end)
+}
+
+/// Длина содержимого строки или столбца вдоль раскладки (дети и промежутки), точки.
+fn flow_length(pass: &Pass, children: &[(i32, u32, Entity)], node: &UiNode, content: Vec2) -> f32 {
+    let row = node.layout == Layout::Row;
+    let mut total = 0.0;
+    let mut shown = 0u32;
+    for &(_, _, child) in children {
+        let Ok((child_node, _, _, visibility)) = pass.nodes.get(child) else {
+            continue;
+        };
+        if visibility.is_some_and(|v| !v.0) {
+            continue;
+        }
+        shown += 1;
+        let size = resolve(pass, child, child_node, content, Vec2::ZERO);
+        total += if row { size.x } else { size.y };
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let gaps = node.gap * shown.saturating_sub(1) as f32;
+    total + gaps
 }
 
 /// Место ребёнка в строке или столбце (от начала содержимого) и его размер. Сдвигает `cursor`.
@@ -271,13 +402,15 @@ fn flow_place(
 
 /// Ставит элемент в `min` размером `size` (точки) и раскладывает детей.
 #[allow(clippy::too_many_arguments)] // рекурсивный ход: состояние вёрстки и место элемента
+/// `width_given` — ширину задали снаружи (своя `Px`, доля, «заполнить» или растяжение
+/// столбцом): текст элемента переносится по ней. Ширина «по содержимому» — не переносится,
+/// иначе текст не смог бы стать шире.
 fn arrange(
     pass: &mut Pass,
     rects: &mut Query<&mut UiRect>,
     scratch: &mut LayoutScratch,
     entity: Entity,
-    min: Vec2,
-    size: Vec2,
+    (min, size, width_given): (Vec2, Vec2, bool),
     clip: Option<[Vec2; 2]>,
     parent_visible: bool,
 ) {
@@ -309,7 +442,7 @@ fn arrange(
     let content_min = min + Vec2::new(node.padding.left, node.padding.top);
     let content = (size - node.padding.size()).max(Vec2::ZERO);
     if visible
-        && node.width != Val::Auto
+        && width_given
         && pass
             .texts
             .get(entity)
@@ -324,22 +457,22 @@ fn arrange(
         clip
     };
 
-    // Дети-элементы по слою, при равном — в порядке `Children`
-    let start = scratch.children.len();
-    for (index, child) in children.into_iter().flatten().enumerate() {
-        if let Ok((child_node, ..)) = pass.nodes.get(*child) {
-            scratch.children.push((
-                child_node.layer,
-                u32::try_from(index).unwrap_or(u32::MAX),
-                *child,
-            ));
-        }
-    }
-    let end = scratch.children.len();
-    scratch.children[start..end].sort_unstable_by_key(|&(layer, index, _)| (layer, index));
+    let (start, end) = collect_children(pass, scratch, children);
 
     let fill_main = flow_fill(pass, &scratch.children[start..end], node, content);
+    // Список: столбец сдвинут на прокрутку; сдвиг — в пределах содержимого
     let mut cursor = 0.0;
+    if let Ok(scroll) = pass.scrolls.get(entity) {
+        let total = flow_length(pass, &scratch.children[start..end], node, content);
+        let viewport = if node.layout == Layout::Row {
+            content.x
+        } else {
+            content.y
+        };
+        let offset = scroll.offset.clamp(0.0, (total - viewport).max(0.0));
+        cursor = -offset;
+        scratch.scrolls.push((entity, offset, total));
+    }
     for i in start..end {
         let child = scratch.children[i].2;
         let Ok((child_node, _, _, child_visibility)) = pass.nodes.get(child) else {
@@ -363,8 +496,16 @@ fn arrange(
             );
             (content_min + place, child_size)
         };
+        let stretched = node.layout == Layout::Column && node.align == Align::Stretch;
+        let width_given = child_node.width != Val::Auto || stretched;
         arrange(
-            pass, rects, scratch, child, child_min, child_size, child_clip, visible,
+            pass,
+            rects,
+            scratch,
+            child,
+            (child_min, child_size, width_given),
+            child_clip,
+            visible,
         );
     }
     scratch.children.truncate(start);

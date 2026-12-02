@@ -90,7 +90,8 @@ impl App {
             .register_cvar(&SIM_MAX_STEPS)
             .register_cvar(&crate::SIM_PAUSED)
             .register_cvar(&LOG_FILTER)
-            .register_cvar(&crate::window::WINDOW_SAFE_AREA);
+            .register_cvar(&crate::window::WINDOW_SAFE_AREA)
+            .register_cvar(&crate::window::WINDOW_HEADLESS_SCALE);
         app.add_message::<WindowResized>()
             .add_message::<crate::PlatformInput>()
             .add_message::<AppLifecycle>();

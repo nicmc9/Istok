@@ -149,6 +149,9 @@ cargo run -p sandbox -- --cvar assets.engine_dir=crates/engine_render/src
 
 ### Скриншот
 
+Без окна плотность экрана — 1; `--cvar window.headless_scale=3` — как у телефона (интерфейс в точках
+становится втрое крупнее в пикселях), вместе с `window.safe_area` — проверка вёрстки под вырез.
+
 ```sh
 cargo run -p sandbox -- --cvar render.screenshot=shot.png --cvar render.screenshot_frame=240 --cvar render.screenshot_exit=true
 ```

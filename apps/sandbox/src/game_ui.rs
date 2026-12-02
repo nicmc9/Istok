@@ -1,112 +1,167 @@
-//! Интерфейс игры (ИГ-09а) — сцена `ui`: витрина и панель в правом нижнем углу безопасной
-//! зоны. В панели заголовок, картинка с подписью и кнопка-счётчик. Клик по панели не крутит
-//! камеру; Tab — фокус на кнопку, Enter — нажать.
+//! Интерфейс игры (ИГ-09а, ИГ-09б) — сцена `ui`: витрина и экраны из RON (`assets/ui/`).
+//!
+//! - Бой: порядок ходов сверху, действия снизу; «Атака» — подсказка урона, «Рывок» выключен.
+//! - Диалог слева: портрет, реплика с переносом, ответы списком с прокруткой.
+//! - Меню («Меню» в бою): затемнение и кнопки; «Закрыть» — обратно.
+//! - Полосы здоровья над моделями; «Атака» отнимает здоровье у первой.
+//!
+//! Правка `assets/ui/*.ron` видна на лету. Клик по интерфейсу не крутит камеру.
 
+use engine::assets::formats::{ColorSpace, Image};
 use engine::prelude::*;
-use engine::ui::{
-    Align, Anchor, Edges, Layout, UiButton, UiClicked, UiInteraction, UiNode, UiPanel, Val,
-};
+use engine::ui::{Anchor, Edges, UiBar, UiScreenRoot, UiWorldAnchor, Val};
 
-/// Кнопка-счётчик демо.
+use crate::scenes::{FitTo, SCENE};
+
+/// Корни экранов сцены.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Battle,
+    Dialogue,
+    Menu,
+}
+
+/// Полоса здоровья над моделью (стоит на сущности полосы).
 #[derive(Component)]
-pub(crate) struct CounterButton(u32);
+pub(crate) struct HealthBar;
 
-const BUTTON: [f32; 4] = [0.22, 0.32, 0.55, 1.0];
+/// У модели уже есть полоса.
+#[derive(Component)]
+pub(crate) struct HasHealthBar;
 
-/// Сцена `ui`: витрина (её ставит `scenes::setup`) и панель интерфейса.
-pub(crate) fn setup(mut commands: Commands, server: Res<AssetServer>) {
-    if crate::scenes::SCENE.get().as_ref() == "ui" {
-        spawn_demo(&mut commands, &server);
+/// Сцена `ui`: экраны из файлов. Рамка окна для 9-slice — картинка кодом, по имени.
+pub(crate) fn setup(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if SCENE.get().as_ref() != "ui" {
+        return;
+    }
+    images.add_named("sandbox://ui/frame", frame(32, 8));
+    commands.spawn((
+        UiScreenRoot::new(server.load("ui/battle.screen.ron")),
+        Screen::Battle,
+    ));
+    commands.spawn((
+        UiScreenRoot::new(server.load("ui/dialogue.screen.ron")),
+        Screen::Dialogue,
+    ));
+    commands.spawn((
+        UiScreenRoot::new(server.load("ui/menu.screen.ron")),
+        Screen::Menu,
+        Visibility(false),
+    ));
+}
+
+/// Полосы здоровья над моделями витрины — когда модели появились.
+pub(crate) fn spawn_health_bars(
+    mut commands: Commands,
+    models: Query<(Entity, &FitTo), Without<HasHealthBar>>,
+) {
+    if SCENE.get().as_ref() != "ui" {
+        return;
+    }
+    for (index, (entity, fit)) in models.iter().enumerate() {
+        commands.entity(entity).insert(HasHealthBar);
+        #[allow(clippy::cast_precision_loss)]
+        let value = 1.0 - (index % 4) as f32 * 0.2;
+        commands.spawn((
+            UiNode {
+                width: Val::Px(64.0),
+                height: Val::Px(9.0),
+                anchor: Anchor::Bottom,
+                padding: Edges::all(1.5),
+                ..UiNode::default()
+            },
+            UiPanel::color([0.05, 0.05, 0.06, 0.85]),
+            UiBar {
+                value,
+                fill: [0.85, 0.2, 0.18, 1.0],
+                vertical: false,
+            },
+            UiWorldAnchor {
+                target: entity,
+                offset: Vec3::Y * (fit.height + 0.25),
+            },
+            HealthBar,
+        ));
     }
 }
 
-fn spawn_demo(commands: &mut Commands, server: &AssetServer) {
-    let panel = commands
-        .spawn((
-            UiNode {
-                anchor: Anchor::BottomRight,
-                offset: Vec2::new(-16.0, -16.0),
-                layout: Layout::Column,
-                padding: Edges::all(14.0),
-                gap: 10.0,
-                align: Align::Stretch,
-                ..UiNode::default()
-            },
-            UiPanel::color([0.06, 0.07, 0.09, 0.88]),
-            Name::new("Панель интерфейса"),
-        ))
-        .id();
-    commands.spawn((
-        UiNode::default(),
-        Text::ui("Интерфейс игры", 20.0).with_color([0.95, 0.85, 0.55, 1.0]),
-        ChildOf(panel),
-    ));
-    let row = commands
-        .spawn((
-            UiNode {
-                layout: Layout::Row,
-                gap: 10.0,
-                align: Align::Center,
-                ..UiNode::default()
-            },
-            ChildOf(panel),
-        ))
-        .id();
-    commands.spawn((
-        UiNode::fixed(48.0, 48.0),
-        UiPanel::image(server.load("models/khronos/BoxTextured/BoxTextured.glb#Image0")),
-        ChildOf(row),
-    ));
-    commands.spawn((
-        UiNode::default(),
-        Text {
-            align: engine::text::TextAlign::Left,
-            anchor: Vec2::new(0.0, 0.5),
-            ..Text::ui("Картинка и текст\nв одной панели", 15.0)
-        },
-        ChildOf(row),
-    ));
-    commands.spawn((
-        UiNode {
-            height: Val::Px(40.0),
-            ..UiNode::default()
-        },
-        UiPanel::color(BUTTON),
-        UiButton,
-        CounterButton(0),
-        Text::ui("Нажато: 0", 16.0),
-        Name::new("Кнопка-счётчик"),
-        ChildOf(panel),
-    ));
+/// Показать или скрыть экран.
+fn show(screens: &mut Query<(&Screen, &mut Visibility)>, which: Screen, on: bool) {
+    for (screen, mut visibility) in screens.iter_mut() {
+        if *screen == which {
+            visibility.0 = on;
+        }
+    }
 }
 
-/// Счётчик по нажатиям, цвет кнопки по состоянию.
+/// Нажатия по именам кнопок из файлов экранов.
 pub(crate) fn ui_demo(
     mut clicked: MessageReader<UiClicked>,
-    mut buttons: Query<(&mut CounterButton, &mut Text, &mut UiPanel, &UiInteraction)>,
+    mut screens: Query<(&Screen, &mut Visibility)>,
+    mut bars: Query<&mut UiBar, With<HealthBar>>,
 ) {
-    for UiClicked(entity) in clicked.read() {
-        if let Ok((mut counter, mut text, ..)) = buttons.get_mut(*entity) {
-            counter.0 += 1;
-            text.content = format!("Нажато: {}", counter.0);
+    for click in clicked.read() {
+        let Some(name) = click.name.as_deref() else {
+            continue;
+        };
+        engine::log::info!("Интерфейс: нажата «{name}»");
+        match name {
+            "attack" => {
+                if let Some(mut bar) = bars.iter_mut().next() {
+                    bar.value = if bar.value <= 0.15 {
+                        1.0
+                    } else {
+                        bar.value - 0.15
+                    };
+                }
+            }
+            "menu" => show(&mut screens, Screen::Menu, true),
+            "close_menu" | "continue" | "new_game" => show(&mut screens, Screen::Menu, false),
+            "fight" | "retreat" | "bye" => show(&mut screens, Screen::Dialogue, false),
+            _ => {}
         }
     }
-    for (_, _, mut panel, interaction) in &mut buttons {
-        let scale = match interaction {
-            UiInteraction::None => 1.0,
-            UiInteraction::Hovered => 1.35,
-            UiInteraction::Pressed => 0.7,
-        };
-        let color = [
-            (BUTTON[0] * scale).min(1.0),
-            (BUTTON[1] * scale).min(1.0),
-            (BUTTON[2] * scale).min(1.0),
-            1.0,
-        ];
-        // Точное сравнение намеренно: тот же цвет не пишем — панель не считается изменённой
-        #[allow(clippy::float_cmp)]
-        if panel.color != color {
-            panel.color = color;
+}
+
+/// Рамка окна: тёмная середина, светлый край в 2 пикселя, скруглённые углы. `border` —
+/// сколько пикселей с каждой стороны не растягивать (9-slice).
+fn frame(size: u32, border: u32) -> Image {
+    let mut data = vec![0u8; (size * size * 4) as usize];
+    let radius = f32::from(u16::try_from(border).unwrap_or(8)) - 1.0;
+    let last = f32::from(u16::try_from(size - 1).unwrap_or(0));
+    for y in 0..size {
+        for x in 0..size {
+            let (fx, fy) = (
+                f32::from(u16::try_from(x).unwrap_or(0)),
+                f32::from(u16::try_from(y).unwrap_or(0)),
+            );
+            // Расстояние до края со скруглением углов
+            let cx = fx.clamp(radius, last - radius);
+            let cy = fy.clamp(radius, last - radius);
+            let corner = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+            let edge = radius - corner; // > 0 — внутри
+            let pixel: [u8; 4] = if edge < 0.0 {
+                [0, 0, 0, 0]
+            } else if edge < 2.0 {
+                [196, 168, 104, 255]
+            } else {
+                [16, 18, 24, 235]
+            };
+            let offset = ((y * size + x) * 4) as usize;
+            data[offset..offset + 4].copy_from_slice(&pixel);
         }
+    }
+    // Без мипов: у 9-slice уменьшенные копии смешали бы край с серединой
+    Image {
+        width: size,
+        height: size,
+        color_space: ColorSpace::Srgb,
+        data,
+        mips: Vec::new(),
+        basis: Vec::new(),
     }
 }

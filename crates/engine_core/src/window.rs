@@ -25,6 +25,14 @@ pub static WINDOW_SAFE_AREA: CVar<CVarString> = CVar::new(
     "Отладка: отступы «слева сверху справа снизу» в точках вместо отступов ОС. Пусто — от ОС",
 );
 
+/// Отладка: плотность экрана без окна (`render.headless`) — снимок интерфейса как на телефоне.
+pub static WINDOW_HEADLESS_SCALE: CVar<f64> = CVar::new(
+    "window.headless_scale",
+    1.0,
+    "Отладка: плотность экрана без окна (точка = N пикселей; телефон — 3)",
+)
+.with_flags(crate::CVarFlags::STARTUP);
+
 /// Отступы из CVar `window.safe_area`: четыре числа в точках. `None` — пусто или ошибка.
 fn debug_safe_area(text: &str, scale_factor: f64) -> Option<SafeArea> {
     let values: Vec<f64> = text

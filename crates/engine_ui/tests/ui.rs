@@ -20,7 +20,7 @@ fn app() -> App {
     app.init_resource::<Clicks>().add_systems(
         engine_core::Stage::Update,
         |mut clicks: ResMut<Clicks>, mut read: MessageReader<UiClicked>| {
-            clicks.0.extend(read.read().map(|UiClicked(e)| *e));
+            clicks.0.extend(read.read().map(|clicked| clicked.entity));
         },
     );
     let mut window = app.world_mut().resource_mut::<Window>();
@@ -212,7 +212,11 @@ fn hidden_takes_no_space_and_clip_is_inherited() {
 fn button(app: &mut App) -> Entity {
     let id = app
         .world_mut()
-        .spawn((UiNode::fixed(100.0, 50.0), UiPanel::default(), UiButton))
+        .spawn((
+            UiNode::fixed(100.0, 50.0),
+            UiPanel::default(),
+            UiButton::default(),
+        ))
         .id();
     app.update(); // вёрстка — указатель видит прямоугольники прошлого кадра
     id
@@ -329,7 +333,7 @@ fn keyboard_focus_and_enter() {
                 offset: Vec2::new(0.0, 60.0),
                 ..UiNode::fixed(100.0, 50.0)
             },
-            UiButton,
+            UiButton::default(),
         ))
         .id();
     app.update();

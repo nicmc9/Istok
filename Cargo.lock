@@ -1410,6 +1410,7 @@ dependencies = [
  "engine_platform",
  "engine_scene",
  "engine_text",
+ "serde",
  "tracing",
 ]
 

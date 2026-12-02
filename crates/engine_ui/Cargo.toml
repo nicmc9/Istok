@@ -18,6 +18,7 @@ engine_assets = { workspace = true }
 engine_scene = { workspace = true }
 engine_text = { workspace = true }
 tracing = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
 engine_net = { workspace = true }

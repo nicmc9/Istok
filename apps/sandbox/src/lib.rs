@@ -90,6 +90,7 @@ impl Plugin for SandboxPlugin {
                     character::read_input,
                     camera::orbit_camera,
                     game_ui::ui_demo,
+                    game_ui::spawn_health_bars,
                     report_stats,
                     update_hud,
                     physics::despawn_fallen,

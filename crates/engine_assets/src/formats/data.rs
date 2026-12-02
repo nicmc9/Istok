@@ -13,6 +13,7 @@
 //!   каждого типа данных свой, плюс граф анимаций): сервер берёт тот, чей тип запрошен в
 //!   `load::<T>`. Поэтому данные грузятся только типизированно.
 //! - Ошибка разбора — с файлом, строкой и колонкой: `data/units.ron: строка 3, колонка 14: …`.
+//! - В RON включено `implicit_some`: необязательное поле — просто значение (`gap: 8.0`).
 //! - Горячая перезагрузка (`assets.watch`) — как у любого ресурса. Файл с ошибкой при
 //!   перезагрузке не стирает прежнее значение: игра работает со старыми данными, ошибка — в логе
 //!   и в окне «Статистика».
@@ -83,12 +84,17 @@ pub fn parse<T: DeserializeOwned>(bytes: &[u8], json: bool) -> Result<T, String>
             )
         })
     } else {
-        ron::de::from_bytes(bytes).map_err(|error| {
-            format!(
-                "строка {}, колонка {}: {}",
-                error.span.start.line, error.span.start.col, error.code
-            )
-        })
+        // `implicit_some`: необязательное поле пишется как есть (`gap: 8.0`), без `Some(...)` —
+        // файлы правят люди. `Some(8.0)` тоже работает
+        ron::Options::default()
+            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+            .from_bytes(bytes)
+            .map_err(|error| {
+                format!(
+                    "строка {}, колонка {}: {}",
+                    error.span.start.line, error.span.start.col, error.code
+                )
+            })
     }
 }
 

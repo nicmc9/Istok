@@ -1,0 +1,29 @@
+// Стиль интерфейса sandbox (ИГ-09б). Цвета — sRGB, размеры — точки. Правка видна на лету.
+(styles: {
+    // Окно: рамка 9-slice (картинка 32×32, края по 8 пикселей не растягиваются)
+    "window": (
+        panel: (color: (0.85, 0.88, 0.95, 0.94), image: "sandbox://ui/frame", slice: (left: 8.0, top: 8.0, right: 8.0, bottom: 8.0)),
+        padding: (left: 14.0, top: 12.0, right: 14.0, bottom: 12.0),
+        gap: 8.0,
+    ),
+    "title": (text: (size: 22.0, color: (0.95, 0.85, 0.55, 1.0))),
+    "body": (text: (size: 16.0, color: (0.9, 0.9, 0.92, 1.0), align: Left, anchor: (0.0, 0.0))),
+    "button": (width: Px(180.0), height: Px(40.0), button: (), text: (size: 17.0)),
+    // Кнопки действий делят строку поровну: на телефоне сжимаются, на мониторе строку держит max_width
+    "action": (width: Fill, height: Px(38.0), button: (), text: (size: 15.0)),
+    "option": (
+        width: Fill,
+        height: Px(34.0),
+        padding: (left: 12.0),
+        button: (colors: (
+            normal: (0.13, 0.15, 0.19, 1.0),
+            hovered: (0.22, 0.27, 0.36, 1.0),
+            pressed: (0.09, 0.11, 0.15, 1.0),
+            disabled: (0.13, 0.13, 0.14, 0.7),
+        )),
+        text: (size: 15.0, align: Left, anchor: (0.0, 0.5)),
+    ),
+    "portrait": (width: Px(56.0), height: Px(56.0), panel: (image: "models/khronos/BoxTextured/BoxTextured.glb#Image0")),
+    "turn": (width: Fill, height: Px(28.0), panel: (color: (0.12, 0.14, 0.18, 0.95)), text: (size: 13.0)),
+    "turn_now": (width: Fill, height: Px(28.0), panel: (color: (0.55, 0.42, 0.16, 1.0)), text: (size: 13.0)),
+})

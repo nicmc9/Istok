@@ -59,7 +59,8 @@ impl PlatformHandler for AppRunner {
     fn headless(&mut self, size: WindowSize) {
         self.next_frame = None;
         self.app.world_mut().resource_mut::<Time>().skip_gap();
-        self.set_window_state(size, 1.0);
+        let scale = crate::window::WINDOW_HEADLESS_SCALE.get();
+        self.set_window_state(size, if scale > 0.0 { scale } else { 1.0 });
         self.app.world_mut().write_message(AppLifecycle::Resumed);
     }
 

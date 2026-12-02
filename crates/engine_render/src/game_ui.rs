@@ -15,7 +15,7 @@ use engine_core::Window;
 use engine_ecs::prelude::*;
 use engine_math::Vec2;
 use engine_text::{GlyphAtlas, Text, TextLayout, TextMode};
-use engine_ui::{UiPanel, UiRect};
+use engine_ui::{UiBar, UiPanel, UiRect};
 
 use crate::frontend::RenderFrontend;
 use crate::scene::SceneRenderer;
@@ -89,6 +89,71 @@ impl GameUiFrame {
     }
 }
 
+fn linear(c: [f32; 4]) -> [f32; 4] {
+    [
+        srgb_to_linear(c[0]),
+        srgb_to_linear(c[1]),
+        srgb_to_linear(c[2]),
+        c[3],
+    ]
+}
+
+/// Прямоугольник панели: один или девять (9-slice). `slice` — края в пикселях картинки и её
+/// размер; на экране край — столько же точек, но не больше половины прямоугольника.
+fn push_panel(
+    out: &mut Vec<UiQuad>,
+    (min, max): (Vec2, Vec2),
+    uv: [f32; 4],
+    color: [f32; 4],
+    slice: Option<([f32; 4], (u32, u32))>,
+    pixels_per_point: f32,
+) {
+    let Some((edges, (width, height))) = slice else {
+        out.push(UiQuad {
+            min: min.to_array(),
+            max: max.to_array(),
+            uv,
+            color,
+        });
+        return;
+    };
+    let [left, top, right, bottom] = edges;
+    let size = max - min;
+    let half = size * 0.5;
+    // Края на экране
+    let sx = [
+        min.x,
+        min.x + (left * pixels_per_point).min(half.x),
+        max.x - (right * pixels_per_point).min(half.x),
+        max.x,
+    ];
+    let sy = [
+        min.y,
+        min.y + (top * pixels_per_point).min(half.y),
+        max.y - (bottom * pixels_per_point).min(half.y),
+        max.y,
+    ];
+    // Края в текстуре: доли внутри `uv`
+    let [u0, v0, u1, v1] = uv;
+    #[allow(clippy::cast_precision_loss)]
+    let (tw, th) = (width.max(1) as f32, height.max(1) as f32);
+    let tu = [u0, u0 + left / tw, u1 - right / tw, u1];
+    let tv = [v0, v0 + top / th, v1 - bottom / th, v1];
+    for row in 0..3 {
+        for column in 0..3 {
+            if sx[column + 1] <= sx[column] || sy[row + 1] <= sy[row] {
+                continue;
+            }
+            out.push(UiQuad {
+                min: [sx[column], sy[row]],
+                max: [sx[column + 1], sy[row + 1]],
+                uv: [tu[column], tv[row], tu[column + 1], tv[row + 1]],
+                color,
+            });
+        }
+    }
+}
+
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.040_45 {
         c / 12.92
@@ -104,9 +169,11 @@ pub(crate) fn extract_game_ui(
         Entity,
         &UiRect,
         Option<&UiPanel>,
+        Option<&UiBar>,
         Option<&Text>,
         Option<&TextLayout>,
     )>,
+    images: Option<Res<engine_assets::Assets<Image>>>,
     atlas: Option<Res<GlyphAtlas>>,
     window: Res<Window>,
     mut frontend: NonSendMut<RenderFrontend>,
@@ -126,29 +193,59 @@ pub(crate) fn extract_game_ui(
     #[allow(clippy::cast_possible_truncation)]
     let pixels_per_point = window.scale_factor as f32;
     for &(_, entity) in &*order {
-        let Ok((_, rect, panel, text, layout)) = elements.get(entity) else {
+        let Ok((_, rect, panel, bar, text, layout)) = elements.get(entity) else {
             continue;
         };
         let clip = rect.clip.map(|[a, b]| [a.x, a.y, b.x, b.y]);
         if let Some(panel) = panel
             && panel.color[3] > 0.0
         {
-            let max = rect.max();
-            let c = panel.color;
-            let index = u32::try_from(frame.quads.len()).unwrap_or(u32::MAX);
-            frame.quads.push(UiQuad {
-                min: rect.min.to_array(),
-                max: max.to_array(),
-                uv: panel.uv,
-                color: [
-                    srgb_to_linear(c[0]),
-                    srgb_to_linear(c[1]),
-                    srgb_to_linear(c[2]),
-                    c[3],
-                ],
-            });
             let image = panel.image.as_ref().map(engine_assets::Handle::id);
-            frame.push(UiBatchKind::Quads(image), index..index + 1, clip);
+            // 9-slice: края картинки в её пикселях → края на экране (точки × плотность)
+            let slice = panel.slice.zip(image).and_then(|(edges, id)| {
+                let image = images
+                    .as_deref()?
+                    .get_by_id(id)
+                    .filter(engine_assets::Resolved::is_ready)?
+                    .asset;
+                Some((
+                    [edges.left, edges.top, edges.right, edges.bottom],
+                    (image.width, image.height),
+                ))
+            });
+            let start = u32::try_from(frame.quads.len()).unwrap_or(u32::MAX);
+            push_panel(
+                &mut frame.quads,
+                (rect.min, rect.max()),
+                panel.uv,
+                linear(panel.color),
+                slice,
+                pixels_per_point,
+            );
+            let end = u32::try_from(frame.quads.len()).unwrap_or(u32::MAX);
+            frame.push(UiBatchKind::Quads(image), start..end, clip);
+        }
+        if let Some(bar) = bar {
+            // Заливка внутри отступов, на долю значения: слева направо или снизу вверх
+            let [left, top, right, bottom] = rect.padding;
+            let min = rect.min + Vec2::new(left, top);
+            let max = rect.max() - Vec2::new(right, bottom);
+            let share = bar.value.clamp(0.0, 1.0);
+            let (min, max) = if bar.vertical {
+                (Vec2::new(min.x, max.y - (max.y - min.y) * share), max)
+            } else {
+                (min, Vec2::new(min.x + (max.x - min.x) * share, max.y))
+            };
+            if share > 0.0 && max.x > min.x && max.y > min.y {
+                let index = u32::try_from(frame.quads.len()).unwrap_or(u32::MAX);
+                frame.quads.push(UiQuad {
+                    min: min.to_array(),
+                    max: max.to_array(),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    color: linear(bar.fill),
+                });
+                frame.push(UiBatchKind::Quads(None), index..index + 1, clip);
+            }
         }
         if let (Some(text), Some(layout), Some(atlas)) = (text, layout, atlas.as_deref())
             && text.mode == TextMode::Ui
@@ -470,6 +567,37 @@ mod tests {
         frame.push(UiBatchKind::Glyphs, 6..6, None); // пусто — не пачка
         assert_eq!(frame.batches.len(), 3);
         assert_eq!(frame.batches[0].range, 0..2);
+    }
+
+    #[test]
+    fn nine_slice_keeps_corners() {
+        let mut quads = Vec::new();
+        push_panel(
+            &mut quads,
+            (Vec2::ZERO, Vec2::new(100.0, 40.0)),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0; 4],
+            Some(([8.0, 8.0, 8.0, 8.0], (32, 32))),
+            2.0,
+        );
+        assert_eq!(quads.len(), 9);
+        // Угол: 8 пикселей картинки → 16 пикселей экрана, uv — четверть картинки
+        assert_eq!(quads[0].max, [16.0, 16.0]);
+        assert_eq!(quads[0].uv, [0.0, 0.0, 0.25, 0.25]);
+        // Середина тянется
+        assert_eq!(quads[4].min, [16.0, 16.0]);
+        assert_eq!(quads[4].max, [84.0, 24.0]);
+        // Без среза — один прямоугольник
+        quads.clear();
+        push_panel(
+            &mut quads,
+            (Vec2::ZERO, Vec2::ONE),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0; 4],
+            None,
+            1.0,
+        );
+        assert_eq!(quads.len(), 1);
     }
 
     #[test]

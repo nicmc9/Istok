@@ -1,0 +1,24 @@
+// Бой (ИГ-09б): порядок ходов сверху, действия снизу. Кнопки узнаются по имени (UiClicked::is).
+(
+    style: "ui/game.style.ron",
+    root: (
+        width: Fill,
+        height: Fill,
+        children: [
+            (anchor: Top, offset: (0.0, 10.0), width: Percent(0.96), max_width: 420.0, layout: Row, gap: 6.0, style: "window", children: [
+                (style: "turn_now", text: (content: "Рук")),
+                (style: "turn", text: (content: "Орк")),
+                (style: "turn", text: (content: "Лиса")),
+                (style: "turn", text: (content: "Орк")),
+                (style: "turn", text: (content: "Алетта")),
+            ]),
+            (anchor: Bottom, offset: (0.0, -10.0), width: Percent(0.96), max_width: 580.0, layout: Row, gap: 8.0, align: Center, style: "window", children: [
+                (name: "attack", style: "action", text: (content: "Атака"), tooltip: "12–15 урона, 85 %"),
+                (name: "defend", style: "action", text: (content: "Защита"), tooltip: "Броня +3 до следующего хода"),
+                (name: "skill", style: "action", text: (content: "Рывок"), button: (disabled: true), tooltip: "Нужно 2 воли"),
+                (name: "wait", style: "action", text: (content: "Ждать")),
+                (name: "menu", style: "action", text: (content: "Меню")),
+            ]),
+        ],
+    ),
+)
