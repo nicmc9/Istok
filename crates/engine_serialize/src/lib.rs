@@ -12,8 +12,10 @@
 //!   `resources` (Б-20): при загрузке значения применяются к ресурсам мира. Ресурса нет в мире
 //!   (его плагин не подключён) — предупреждение, остальное загружается. В `bevy_ecs` 0.20 ресурс —
 //!   компонент на служебной сущности: такие сущности в список сущностей сцены не входят.
+//! - [`live`] — отдельные значения живого мира в RON (ИГ-17): мост агентов, инспектор.
 
 mod format;
+pub mod live;
 
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +40,10 @@ pub enum SceneError {
 }
 
 /// Rust-тип компонента по его id в мире (`None` — компонент без Rust-типа).
-fn component_type(world: &World, id: engine_ecs::reflect::ComponentId) -> Option<std::any::TypeId> {
+pub(crate) fn component_type(
+    world: &World,
+    id: engine_ecs::reflect::ComponentId,
+) -> Option<std::any::TypeId> {
     world.components().get_info(id)?.type_id()
 }
 

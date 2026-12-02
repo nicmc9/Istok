@@ -34,6 +34,7 @@ engine_physics_rapier = { path = "crates/engine_physics_rapier" }
 engine_audio = { path = "crates/engine_audio" }
 engine_audio_kira = { path = "crates/engine_audio_kira" }
 engine_serialize = { path = "crates/engine_serialize" }
+engine_bridge = { path = "crates/engine_bridge" }
 
 # Сторонние (описание каждого — docs/crates.md)
 winit = "0.30.13"
@@ -62,6 +63,8 @@ bevy_reflect = { version = "0.20.1", default-features = false, features = ["std"
 # Формат сцен (RON) и сериализация
 ron = "0.12.3"
 serde = "1.0.229"
+# Протокол моста для агентов (ИГ-17) и MCP-сервер: JSON построчно
+serde_json = "1.0.154"
 log = "0.4.35"
 thiserror = "2.0.21"
 # Логи и профилирование (описание — docs/crates.md)

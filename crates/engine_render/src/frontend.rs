@@ -188,6 +188,15 @@ pub fn request_screenshot(world: &mut World) -> ScreenshotReceiver {
     rx
 }
 
+/// То же, что [`request_screenshot`], но без рендера в приложении (тесты, сервер без
+/// `RenderPlugin`) — `None` вместо паники.
+pub fn try_request_screenshot(world: &mut World) -> Option<ScreenshotReceiver> {
+    if !world.contains_non_send::<RenderFrontend>() {
+        return None;
+    }
+    Some(request_screenshot(world))
+}
+
 /// Потерять устройство GPU своего рендера (отладка и тесты). Рендер создаст новое,
 /// придёт [`RenderEvent::DeviceLost`]. То же из консоли: `render.debug_lose_device true`.
 pub fn debug_lose_device(world: &mut World) {

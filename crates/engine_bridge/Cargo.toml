@@ -1,0 +1,26 @@
+[package]
+name = "engine_bridge"
+description = "Мост для агентов (ИГ-17): управление запущенным движком по локальному сокету"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+engine_core = { workspace = true }
+engine_ecs = { workspace = true, features = ["debug"] }
+engine_console = { workspace = true }
+engine_render = { workspace = true }
+engine_serialize = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+engine_net = { workspace = true }
+engine_assets = { workspace = true }
+engine_scene = { workspace = true }
+engine_math = { workspace = true }

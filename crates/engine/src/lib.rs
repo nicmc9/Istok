@@ -8,7 +8,8 @@ pub use engine_console as console;
 pub use engine_core::{
     AnyCVar, App, AppControl, AppLifecycle, CHEATS, CVar, CVarError, CVarFlags, CVarSource,
     CVarString, CVarValue, CVars, FixedTime, FrameArena, LOG_FILTER, MainWindow, Plugin, SIM_HZ,
-    SIM_MAX_STEPS, SafeArea, SlotKey, Slots, Stage, Time, WINDOW_SAFE_AREA, Window, WindowResized,
+    SIM_MAX_STEPS, SIM_PAUSED, SafeArea, SlotKey, Slots, Stage, Time, WINDOW_SAFE_AREA, Window,
+    WindowResized,
 };
 pub use engine_debug as debug;
 pub use engine_ecs as ecs;
@@ -29,6 +30,9 @@ pub mod physics {
     pub use engine_physics_rapier::{RapierBackend, RapierPhysicsPlugin};
 }
 pub use engine_2d as twod;
+/// Мост для агентов (ИГ-17): `BridgePlugin`, CVar `dev.bridge`. Feature `bridge`.
+#[cfg(feature = "bridge")]
+pub use engine_bridge as bridge;
 pub use engine_render as render;
 pub use engine_scene as scene;
 pub use engine_serialize as serialize;

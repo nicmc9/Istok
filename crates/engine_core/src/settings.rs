@@ -15,6 +15,12 @@ pub static SIM_MAX_STEPS: CVar<u32> = CVar::new(
     "Максимум шагов логики за кадр (защита от «спирали смерти»)",
 );
 
+pub static SIM_PAUSED: CVar<bool> = CVar::new(
+    "sim.paused",
+    false,
+    "Пауза логики: шаги не идут, кадры рисуются (шаг в паузе — FixedTime::queue_steps)",
+);
+
 pub static LOG_FILTER: CVar<CVarString> = CVar::new(
     "log.filter",
     Cow::Borrowed(engine_platform::DEFAULT_LOG_FILTER),
@@ -24,17 +30,21 @@ pub static LOG_FILTER: CVar<CVarString> = CVar::new(
 .with_flags(CVarFlags::NONE);
 
 /// Применяет изменения переменных ядра. Выполняется в начале каждого кадра —
-/// стоимость: три атомарных чтения.
+/// стоимость: четыре атомарных чтения.
 pub(crate) fn apply_core_settings(
     mut fixed: ResMut<FixedTime>,
     // Версии, применённые в прошлый раз. 0 — переменная ни разу не менялась.
-    mut applied: Local<[u64; 3]>,
+    mut applied: Local<[u64; 4]>,
 ) {
     let versions = [
         SIM_HZ.version(),
         SIM_MAX_STEPS.version(),
         LOG_FILTER.version(),
+        SIM_PAUSED.version(),
     ];
+    if versions[3] != applied[3] {
+        fixed.set_paused(SIM_PAUSED.get());
+    }
     if versions[0] != applied[0] || versions[1] != applied[1] {
         let hz = SIM_HZ.get();
         if hz.is_finite() && hz > 0.0 {

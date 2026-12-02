@@ -12,6 +12,9 @@ workspace = true
 [features]
 # Зона профайлера на каждую систему ECS
 trace = ["bevy_ecs/trace"]
+# Имена типов компонентов и систем в мире (иначе «<Enable the debug feature…>»): для моста
+# агентов и инспектора. Включает engine_bridge — в игру без моста не попадает
+debug = ["bevy_ecs/debug"]
 
 [dependencies]
 bevy_ecs = { workspace = true }

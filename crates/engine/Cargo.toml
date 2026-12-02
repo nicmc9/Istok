@@ -28,6 +28,7 @@ engine_physics = { workspace = true, optional = true }
 engine_physics_rapier = { workspace = true, optional = true }
 engine_audio = { workspace = true, optional = true }
 engine_audio_kira = { workspace = true, optional = true }
+engine_bridge = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [features]
@@ -39,6 +40,9 @@ default = []
 audio = ["dep:engine_audio", "dep:engine_audio_kira"]
 # Физика (rapier). Старт — CVar `physics.enabled`.
 physics = ["dep:engine_physics", "dep:engine_physics_rapier"]
+# Мост для агентов (ИГ-17): управление движком по 127.0.0.1. Для разработки; в релиз игры
+# не включать. Старт — CVar `dev.bridge`.
+bridge = ["dep:engine_bridge"]
 # Профилирование через Tracy (native) — см. engine_platform::profiling
 profiling = ["engine_platform/profiling", "engine_ecs/trace"]
 # mimalloc вместо системного аллокатора (native). На Web не действует.

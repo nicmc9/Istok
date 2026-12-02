@@ -36,6 +36,13 @@ Windows — `./platforms/windows/check.sh` (только clippy, с Mac; сбо�
 `cargo run -p sandbox -- --cvar render.headless=true --cvar render.screenshot=...`.
 Затронута скорость — бенчмарк до и после, числа в статус задачи.
 
+## Глаза агента: мост
+
+Движок можно смотреть и менять, пока он работает: `cargo run -p sandbox -- --cvar dev.bridge=true`
+(можно с `--cvar render.headless=true`), дальше — инструменты MCP-сервера `istok` (`.mcp.json`) или
+JSON по `127.0.0.1:7878` ([docs/bridge.md](docs/bridge.md)). Проверять визуальное снимком через мост,
+а не на словах. Значение компонента пишется целиком: `get` → поменять → `set`.
+
 ## Документы
 
 - Новый крейт-зависимость → `docs/crates.md` и версия только в `[workspace.dependencies]`.

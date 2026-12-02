@@ -303,31 +303,38 @@ pub fn split_commands(line: &str) -> Vec<&str> {
 
 /// Выполняет строку: команды через `;`, каждая — команда или чтение/изменение
 /// переменной. Результат — в журнал; в историю строка попадает целиком.
-pub fn execute(world: &mut World, line: &str) {
+/// Возвращает ответы команд (`Output` и `Error`) — для тех, кто вызывает консоль
+/// не из окна: мост для агентов (ИГ-17), тесты.
+pub fn execute(world: &mut World, line: &str) -> Vec<ConsoleLine> {
     let line = line.trim();
     if line.is_empty() {
-        return;
+        return Vec::new();
     }
     world.resource_mut::<Console>().remember(line);
+    let mut replies = Vec::new();
     for part in split_commands(line) {
-        execute_one(world, part);
+        if let Some(reply) = execute_one(world, part) {
+            replies.push(reply);
+        }
     }
+    replies
 }
 
-fn execute_one(world: &mut World, line: &str) {
+fn execute_one(world: &mut World, line: &str) -> Option<ConsoleLine> {
     tracing::info!("Консоль: {line}");
     let mut console = world.resource_mut::<Console>();
     console.print(LineKind::Input, format!("> {line}"));
     let tokens = match tokenize(line) {
         Ok(tokens) => tokens,
         Err(error) => {
-            console.print(LineKind::Error, error);
-            return;
+            console.print(LineKind::Error, &error);
+            return Some(ConsoleLine {
+                kind: LineKind::Error,
+                text: error,
+            });
         }
     };
-    let Some((name, args)) = tokens.split_first() else {
-        return;
-    };
+    let (name, args) = tokens.split_first()?;
     // Команда копируется (это счётчик ссылок `Arc`): обработчику нужен весь мир,
     // включая сам ресурс консоли, — заимствование ресурса на время вызова держать нельзя
     let command = console.command(name).cloned();
@@ -338,11 +345,12 @@ fn execute_one(world: &mut World, line: &str) {
         Some(command) => (command.handler)(world, args),
         None => cvar_command(world, name, args),
     };
-    let mut console = world.resource_mut::<Console>();
-    match result {
-        Ok(text) => console.print(LineKind::Output, text),
-        Err(error) => console.print(LineKind::Error, error),
-    }
+    let (kind, text) = match result {
+        Ok(text) => (LineKind::Output, text),
+        Err(error) => (LineKind::Error, error),
+    };
+    world.resource_mut::<Console>().print(kind, &text);
+    Some(ConsoleLine { kind, text })
 }
 
 /// `имя` — показать переменную, `имя значение` — изменить.

@@ -18,7 +18,8 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 # Витрина включает физику и звук. Новый проект на engine их не получает, пока не напишет то же.
-engine = { workspace = true, features = ["physics", "audio"] }
+# Мост для агентов — тоже: sandbox — полигон, им пользуются агенты (`--cvar dev.bridge=true`).
+engine = { workspace = true, features = ["physics", "audio", "bridge"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }

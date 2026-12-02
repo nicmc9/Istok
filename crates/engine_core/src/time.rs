@@ -90,6 +90,10 @@ pub struct FixedTime {
     max_steps_per_frame: u32,
     /// Сколько реального времени отброшено из-за ограничения (для статистики).
     dropped: Duration,
+    /// Пауза (`sim.paused`): реальное время не копится, шаги идут только из очереди.
+    paused: bool,
+    /// Шаги, заказанные в паузе (`queue_steps`): выполняются в ближайших кадрах.
+    queued_steps: u32,
 }
 
 impl FixedTime {
@@ -113,6 +117,8 @@ impl FixedTime {
             steps_total: 0,
             max_steps_per_frame,
             dropped: Duration::ZERO,
+            paused: false,
+            queued_steps: 0,
         }
     }
 
@@ -122,8 +128,42 @@ impl FixedTime {
         self.max_steps_per_frame = max_steps_per_frame;
     }
 
+    /// Пауза логики: `FixedUpdate` (анимация, физика, правила) стоит, кадры рисуются.
+    /// Обычно через CVar `sim.paused`. Снятая пауза продолжает с того же места.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        if !paused {
+            self.queued_steps = 0;
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// В паузе выполнить ещё `steps` шагов логики (по `max_steps` за кадр). Без паузы
+    /// ничего не делает: шаги и так идут.
+    pub fn queue_steps(&mut self, steps: u32) {
+        if self.paused {
+            self.queued_steps = self.queued_steps.saturating_add(steps);
+        }
+    }
+
+    /// Сколько заказанных в паузе шагов ещё не выполнено.
+    pub fn queued_steps(&self) -> u32 {
+        self.queued_steps
+    }
+
     /// Добавить реальное время кадра. Возвращает, сколько шагов логики выполнить.
     pub(crate) fn accumulate(&mut self, real_delta: Duration) -> u32 {
+        if self.paused {
+            // Реальное время не копится: после паузы логика не догоняет пропущенное.
+            // Заказанные шаги добавляют ровно свои шаги — доля интерполяции не меняется
+            let steps = self.queued_steps.min(self.max_steps_per_frame);
+            self.queued_steps -= steps;
+            self.accumulator += self.step * steps;
+            return steps;
+        }
         self.accumulator += real_delta;
         // [Rust] Деление Duration на Duration в std нет, поэтому считаем через u128 наносекунд.
         let available = self.accumulator.as_nanos() / self.step.as_nanos();
@@ -245,5 +285,34 @@ mod tests {
         // Время логики отстаёт от реального не больше чем на один шаг
         let lag = total.saturating_sub(fixed.elapsed());
         assert!(lag < STEP, "отставание {lag:?}");
+    }
+
+    #[test]
+    fn pause_stops_steps_and_runs_queued_ones() {
+        let mut fixed = FixedTime::new(STEP, 5);
+        run(&mut fixed, Duration::from_millis(14));
+        let fraction = fixed.overstep_fraction();
+        fixed.set_paused(true);
+        assert_eq!(run(&mut fixed, Duration::from_secs(1)), 0);
+        // 12 шагов при пределе 5 за кадр: 5, 5, 2
+        fixed.queue_steps(12);
+        assert_eq!(run(&mut fixed, STEP), 5);
+        assert_eq!(run(&mut fixed, STEP), 5);
+        assert_eq!(run(&mut fixed, STEP), 2);
+        assert_eq!(run(&mut fixed, STEP), 0);
+        assert_eq!(fixed.steps_total(), 13);
+        assert!((fixed.overstep_fraction() - fraction).abs() < 1e-6);
+        // Снятая пауза: реальное время снова копится, пропущенное не догоняется
+        fixed.set_paused(false);
+        assert_eq!(run(&mut fixed, STEP), 1);
+        assert_eq!(fixed.dropped(), Duration::ZERO);
+    }
+
+    #[test]
+    fn queue_without_pause_is_ignored() {
+        let mut fixed = FixedTime::new(STEP, 5);
+        fixed.queue_steps(3);
+        assert_eq!(fixed.queued_steps(), 0);
+        assert_eq!(run(&mut fixed, Duration::ZERO), 0);
     }
 }

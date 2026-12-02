@@ -29,6 +29,7 @@ pub fn run(launch: LaunchContext) -> Result<(), PlatformError> {
         .add_plugin(SerializePlugin)
         .add_plugin(DebugPlugin)
         .add_plugin(ConsolePlugin)
+        .add_plugin(engine::bridge::BridgePlugin)
         .add_plugin(SandboxPlugin);
     // CVar из аргументов применяется при регистрации в RenderPlugin, раньше его не прочитать.
     let headless = engine::render::RENDER_HEADLESS.get();

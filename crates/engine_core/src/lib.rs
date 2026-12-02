@@ -23,7 +23,7 @@ pub use engine_platform::SafeArea;
 pub use engine_platform::{Duration, Instant};
 pub use memory::{FrameArena, SlotKey, Slots};
 pub use plugin::Plugin;
-pub use settings::{LOG_FILTER, SIM_HZ, SIM_MAX_STEPS};
+pub use settings::{LOG_FILTER, SIM_HZ, SIM_MAX_STEPS, SIM_PAUSED};
 pub use stage::Stage;
 pub use time::{FixedTime, Time};
 pub use window::{
