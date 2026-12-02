@@ -64,6 +64,7 @@ impl Plugin for SandboxPlugin {
             .register_type::<scenes::FitTo>()
             .register_type::<Hud>();
         app.register_cvar(&scenes::SCENE)
+            .register_cvar(&scenes::ORCS)
             .insert_resource(ClearColor(Color::rgb(0.05, 0.06, 0.08)))
             .init_resource::<FrameStats>()
             .add_systems(Stage::Startup, scenes::setup)

@@ -21,6 +21,23 @@ pub static SCENE: CVar<CVarString> = CVar::new(
     "Сцена: showcase, character, orcs, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
 );
 
+pub static ORCS: CVar<u32> = CVar::new(
+    "sandbox.orcs",
+    1000,
+    "Сколько орков в сцене orcs (замер нагрузки ИГ-14: 10000)",
+);
+
+/// Колонок в поле орков: 40 у тысячи, пропорции поля те же при любом числе
+/// (√(n · 1600 / 1000)).
+fn crowd_columns() -> usize {
+    (ORCS.get().max(1) as usize * 8 / 5).isqrt().max(1)
+}
+
+/// Во сколько раз сторона поля орков больше, чем у тысячи: площадь растёт с числом орков.
+fn crowd_scale() -> f32 {
+    f32::from(u16::try_from(crowd_columns()).unwrap_or(u16::MAX)) / 40.0
+}
+
 /// Доля клипа `0..1`, с которой стартует анимация. Без неё все копии начинают с нуля.
 #[derive(Component)]
 pub(crate) struct AnimationPhase(f32);
@@ -101,8 +118,8 @@ pub fn setup(
             // Один направленный источник: рассеянный свет гасим, иначе это второй свет.
             ambient.intensity = 0.0;
             // Поле шире дальности теней по умолчанию (40 м) — иначе дальние ряды без тени.
-            engine::render::RENDER_SHADOW_DISTANCE.set(250.0);
-            (Vec3::new(0.0, 1.0, 0.0), 120.0)
+            engine::render::RENDER_SHADOW_DISTANCE.set(250.0 * crowd_scale());
+            (Vec3::new(0.0, 1.0, 0.0), 120.0 * crowd_scale())
         }
         _ => {
             model(
@@ -205,8 +222,8 @@ fn spawn_floor(
     scene: &str,
 ) {
     if scene == "orcs" {
-        // Прямоугольник 40×25 с шагом 3 м: около 117×72 м.
-        let floor = Mesh::plane(160.0);
+        // Тысяча орков — прямоугольник 40×25 с шагом 3 м, около 117×72 м; больше — шире.
+        let floor = Mesh::plane(160.0 * crowd_scale());
         commands.spawn((
             RigidBody::Fixed,
             Collider::trimesh(&floor),
@@ -230,22 +247,23 @@ fn spawn_floor(
     }
 }
 
-/// Тысяча копий одного орка. Файл грузится один раз, каждый экземпляр — своё дерево узлов.
+/// Толпа копий одного орка (`sandbox.orcs`, по умолчанию тысяча). Файл грузится один раз,
+/// каждый экземпляр — своё дерево узлов.
 fn spawn_orc_crowd(commands: &mut Commands, server: &AssetServer) {
-    const COUNT: usize = 1000;
-    const COLUMNS: usize = 40;
     // Шире силуэта орка (~0.8 м при росте 2 м), иначе ряды сливаются.
     const SPACING: f32 = 3.0;
     const HEIGHT: f32 = 2.0;
+    let count = ORCS.get().max(1) as usize;
+    let columns = crowd_columns();
 
-    let rows = COUNT.div_ceil(COLUMNS);
-    let width = f32::from(u16::try_from(COLUMNS - 1).unwrap_or(0)) * SPACING;
+    let rows = count.div_ceil(columns);
+    let width = f32::from(u16::try_from(columns - 1).unwrap_or(0)) * SPACING;
     let depth = f32::from(u16::try_from(rows - 1).unwrap_or(0)) * SPACING;
     let origin = Vec3::new(-width * 0.5, 0.0, -depth * 0.5);
     let orc = server.load("models/orc/orc.glb");
-    for index in 0..COUNT {
-        let column = index % COLUMNS;
-        let row = index / COLUMNS;
+    for index in 0..count {
+        let column = index % columns;
+        let row = index / columns;
         let position = origin
             + Vec3::new(
                 f32::from(u16::try_from(column).unwrap_or(0)) * SPACING,
