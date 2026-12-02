@@ -232,6 +232,9 @@ fn spawn_floor(
                 materials: vec![Some(demo.floor_material.clone())],
             },
             Transform::default(),
+            // Клик по земле — точка на ней (ИГ-05)
+            Pickable::default(),
+            Name::new("Земля"),
         ));
     } else if scene != "sponza" {
         commands.spawn((
@@ -280,6 +283,8 @@ fn spawn_orc_crowd(commands: &mut Commands, server: &AssetServer) {
             // Соседи по сетке идут подряд, шаг 0.618 разводит их по циклу.
             AnimationPhase((step * 0.618_034).fract()),
             Transform::default(),
+            // Клик и касание выбирают орка (ИГ-05): по рамкам костей, в текущей позе
+            Pickable::default(),
         ));
     }
 }

@@ -1,0 +1,29 @@
+[package]
+name = "engine_pick"
+description = "Выбор объектов лучом из камеры (ИГ-05): Pickable, наведение, клик и касание"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+engine_core = { workspace = true }
+engine_ecs = { workspace = true }
+engine_math = { workspace = true }
+engine_input = { workspace = true }
+engine_assets = { workspace = true }
+engine_scene = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+engine_net = { workspace = true }
+engine_platform = { workspace = true }
+
+# Бенчмарк: `cargo bench -p engine_pick` — луч по 10 000 объектам
+[[bench]]
+name = "pick"
+harness = false

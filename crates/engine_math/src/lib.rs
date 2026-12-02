@@ -25,6 +25,8 @@ pub use glam::{vec2, vec3, vec4};
 
 mod geometry;
 pub use geometry::{Aabb, Frustum, Plane};
+mod ray;
+pub use ray::Ray;
 
 /// Матрицы камеры в соглашениях wgpu: правая система координат, Y вверх, глубина 0..1.
 ///

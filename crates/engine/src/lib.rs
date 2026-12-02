@@ -33,6 +33,8 @@ pub use engine_2d as twod;
 /// Мост для агентов (ИГ-17): `BridgePlugin`, CVar `dev.bridge`. Feature `bridge`.
 #[cfg(feature = "bridge")]
 pub use engine_bridge as bridge;
+/// Выбор объектов лучом из камеры (ИГ-05): `Pickable`, `Picked`, `Picking`.
+pub use engine_pick as pick;
 pub use engine_render as render;
 pub use engine_scene as scene;
 pub use engine_serialize as serialize;
@@ -75,6 +77,9 @@ pub mod prelude {
     };
     pub use engine_math::*;
     pub use engine_net::{NetPlugin, NetStats};
+    pub use engine_pick::{
+        HoverChanged, PickHit, PickHover, PickPlugin, Pickable, Picked, Picking,
+    };
     pub use engine_render::{ClearColor, Color, DebugDraw, RenderPlugin, RenderStats, Ui};
     pub use engine_scene::{
         AmbientLight, Camera, Decal, DirectionalLight, FitAxis, GlobalTransform, Mesh3d,

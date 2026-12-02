@@ -7,6 +7,7 @@ mod camera;
 mod character;
 mod game_ui;
 mod physics;
+mod pick;
 mod save;
 mod scenes;
 
@@ -28,6 +29,7 @@ pub fn run(launch: LaunchContext) -> Result<(), PlatformError> {
         .add_plugin(RenderPlugin)
         .add_plugin(TextPlugin)
         .add_plugin(UiPlugin)
+        .add_plugin(PickPlugin)
         .add_plugin(SerializePlugin)
         .add_plugin(DebugPlugin)
         .add_plugin(ConsolePlugin)
@@ -96,6 +98,8 @@ impl Plugin for SandboxPlugin {
                     physics::despawn_fallen,
                 ),
             );
+        // В кортеже выше уже 20 систем — больше bevy не принимает
+        app.add_systems(Stage::Update, pick::show_pick);
         character::add_systems(app);
         // События столкновений регистрирует плагин физики — без него система не соберётся в мир
         if engine::physics::PHYSICS_ENABLED.get() {

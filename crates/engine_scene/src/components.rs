@@ -1,7 +1,7 @@
 use engine_assets::Handle;
 use engine_assets::formats::{Material, Mesh};
 use engine_ecs::prelude::*;
-use engine_math::{Mat4, Quat, Vec3, camera};
+use engine_math::{Mat4, Quat, Ray, Vec2, Vec3, camera};
 
 /// Положение, поворот и масштаб относительно родителя (или мира, если родителя нет).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
@@ -198,6 +198,48 @@ impl Camera {
     pub fn projection(&self, aspect: f32) -> Mat4 {
         camera::perspective(self.fov_y(aspect), aspect.max(1e-4), self.near, self.far)
     }
+
+    /// «Проекция × вид» для кадра `viewport` (пиксели) и мировой матрицы камеры.
+    pub fn view_projection(&self, viewport: Vec2, world: &GlobalTransform) -> Mat4 {
+        let aspect = viewport.x / viewport.y.max(1.0);
+        self.projection(aspect) * world.0.inverse()
+    }
+
+    /// Луч из камеры через пиксель (ИГ-05). `pixel` — физические пиксели окна, Y вниз, как у
+    /// `Input::cursor` и касаний; `viewport` — размер кадра в пикселях. Начало — на ближней
+    /// плоскости.
+    pub fn ray(&self, pixel: Vec2, viewport: Vec2, world: &GlobalTransform) -> Ray {
+        let inverse = self.view_projection(viewport, world).inverse();
+        Ray::from_ndc(pixel_to_ndc(pixel, viewport), &inverse)
+    }
+
+    /// Где точка мира на экране: физические пиксели, Y вниз. `None` — позади камеры или за
+    /// ближней и дальней плоскостями. За краем кадра — координаты вне `0..viewport`.
+    pub fn world_to_screen(
+        &self,
+        point: Vec3,
+        viewport: Vec2,
+        world: &GlobalTransform,
+    ) -> Option<Vec2> {
+        let clip = self.view_projection(viewport, world) * point.extend(1.0);
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        if !(0.0..=1.0).contains(&ndc.z) {
+            return None;
+        }
+        Some(Vec2::new(
+            f32::midpoint(ndc.x, 1.0) * viewport.x,
+            (1.0 - ndc.y) * 0.5 * viewport.y,
+        ))
+    }
+}
+
+/// Пиксель (Y вниз, центр пикселя — +0.5 уже в координате указателя) → NDC (Y вверх).
+fn pixel_to_ndc(pixel: Vec2, viewport: Vec2) -> Vec2 {
+    let size = viewport.max(Vec2::ONE);
+    Vec2::new(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0)
 }
 
 /// Кадр режиссёра (ИГ-18): именованный ракурс, с которого снимается сцена — без окна и без
@@ -356,5 +398,45 @@ mod fit_tests {
         let height = FitAxis::Shorter.height(10.0, 0.5);
         assert!((height * 0.5 - 10.0).abs() < 1e-4);
         assert!((FitAxis::Shorter.height(10.0, 2.0) - 10.0).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ИГ-05: луч через пиксель точки попадает в эту точку; центр кадра — центр экрана.
+    #[test]
+    fn camera_ray_and_world_to_screen_agree() {
+        let camera = Camera::default();
+        let world = GlobalTransform(
+            Transform::from_xyz(2.0, 3.0, 8.0)
+                .looking_at(Vec3::ZERO, Vec3::Y)
+                .to_matrix(),
+        );
+        let viewport = Vec2::new(800.0, 600.0);
+        let center = camera
+            .world_to_screen(Vec3::ZERO, viewport, &world)
+            .unwrap();
+        assert!(
+            center.abs_diff_eq(Vec2::new(400.0, 300.0), 1e-2),
+            "{center}"
+        );
+        for point in [Vec3::new(1.0, 0.5, -1.0), Vec3::new(-2.0, -1.0, 1.5)] {
+            let pixel = camera.world_to_screen(point, viewport, &world).unwrap();
+            let ray = camera.ray(pixel, viewport, &world);
+            let t = (point - ray.origin).dot(ray.direction);
+            assert!(ray.at(t).abs_diff_eq(point, 1e-3), "{point} → {pixel}");
+        }
+        // Выше центра экрана — меньше Y в пикселях
+        let up = camera
+            .world_to_screen(Vec3::new(0.0, 1.0, 0.0), viewport, &world)
+            .unwrap();
+        assert!(up.y < 300.0);
+        // За камерой — не на экране
+        assert_eq!(
+            camera.world_to_screen(Vec3::new(4.0, 6.0, 16.0), viewport, &world),
+            None
+        );
     }
 }

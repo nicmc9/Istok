@@ -249,6 +249,11 @@ impl Input {
         self.captured.insert(id);
     }
 
+    /// Касание `id` на экране и не захвачено интерфейсом или экранным управлением.
+    pub fn touch_free(&self, id: u64) -> bool {
+        self.has_touch(id) && !self.captured.contains(&id)
+    }
+
     /// Вернуть касание игре.
     pub fn release(&mut self, id: u64) {
         self.captured.remove(&id);

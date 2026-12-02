@@ -1102,6 +1102,7 @@ dependencies = [
  "engine_net",
  "engine_physics",
  "engine_physics_rapier",
+ "engine_pick",
  "engine_platform",
  "engine_render",
  "engine_scene",
@@ -1300,6 +1301,22 @@ dependencies = [
  "engine_platform",
  "engine_scene",
  "rapier3d",
+ "tracing",
+]
+
+[[package]]
+name = "engine_pick"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "engine_assets",
+ "engine_core",
+ "engine_ecs",
+ "engine_input",
+ "engine_math",
+ "engine_net",
+ "engine_platform",
+ "engine_scene",
  "tracing",
 ]
 
