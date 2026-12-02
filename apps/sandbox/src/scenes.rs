@@ -18,7 +18,7 @@ use crate::camera::OrbitCamera;
 pub static SCENE: CVar<CVarString> = CVar::new(
     "sandbox.scene",
     Cow::Borrowed("showcase"),
-    "Сцена: showcase, ui, character, orcs, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
+    "Сцена: showcase, ui, character, orcs, overlays, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
 );
 
 pub static ORCS: CVar<u32> = CVar::new(
@@ -51,7 +51,8 @@ pub struct FitTo {
     pub position: Vec3,
 }
 
-#[allow(clippy::too_many_arguments)] // система ECS: параметры — запрашиваемые данные
+// Система ECS: параметры — запрашиваемые данные; длина — один `match` по списку сцен
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn setup(
     mut commands: Commands,
     server: Res<AssetServer>,
@@ -108,6 +109,13 @@ pub fn setup(
             (Vec3::new(0.0, 1.0, 0.0), 4.0)
         }
         "fx" => (Vec3::new(0.0, 0.4, 0.0), 3.5),
+        // Наложения (ИГ-06): тысяча клеток с бегущей подсветкой, путь через холм, область
+        "overlays" => {
+            model("models/orc/orc.glb", 2.0, Vec3::new(-2.7, 0.0, 0.9));
+            model("models/orc/orc.glb", 2.0, Vec3::new(0.9, 0.0, -2.7));
+            crate::overlays::spawn(&mut commands, &mut meshes, &demo);
+            (Vec3::new(0.0, 0.0, 0.0), 24.0)
+        }
         // Персонаж по docs/animation.md: лиса ходит клавишами (АН-19)
         "character" => {
             crate::character::spawn(&mut commands, &server);
@@ -152,7 +160,10 @@ pub fn setup(
     };
 
     spawn_floor(&mut commands, &mut meshes, &demo, scene.as_ref());
-    if !matches!(scene.as_ref(), "sponza" | "helmet" | "orcs" | "character") {
+    if !matches!(
+        scene.as_ref(),
+        "sponza" | "helmet" | "orcs" | "character" | "overlays"
+    ) {
         let at = if scene.as_ref() == "fx" {
             Vec3::ZERO
         } else {
@@ -162,7 +173,10 @@ pub fn setup(
     }
     if scene.as_ref() == "character" {
         crate::character::spawn_course(&mut commands, &demo);
-    } else if !matches!(scene.as_ref(), "sponza" | "helmet" | "fx" | "orcs") {
+    } else if !matches!(
+        scene.as_ref(),
+        "sponza" | "helmet" | "fx" | "orcs" | "overlays"
+    ) {
         crate::physics::spawn_pyramid(&mut commands, &mut demo);
         // Под передними лапами лисы: без IK они в ступеньке, с IK (клавиша I) — на ней
         crate::physics::spawn_step(&mut commands, &demo, FOX_STEP.0, FOX_STEP.1);

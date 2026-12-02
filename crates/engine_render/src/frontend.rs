@@ -368,6 +368,7 @@ impl Plugin for RenderPlugin {
                     crate::game_ui::extract_game_ui,
                     crate::sprites::extract_sprites,
                     crate::decals::extract_decals,
+                    crate::overlays::extract_overlays,
                     crate::particles::extract_particles,
                     crate::style::extract_style,
                     crate::extract::extract_frame,

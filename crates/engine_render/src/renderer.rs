@@ -104,6 +104,8 @@ pub(crate) struct Renderer {
     particles: Option<crate::particles::ParticleRenderer>,
     /// Декали; `None` — шейдер не собрался.
     decals: Option<crate::decals::DecalRenderer>,
+    /// Наложения на поверхность (ИГ-06); `None` — шейдер не собрался.
+    overlays: Option<crate::overlays::OverlayRenderer>,
     /// Временные текстуры render graph, переиспользуемые между кадрами.
     pool: crate::graph::TexturePool,
     timer: Option<crate::gpu_timer::GpuTimer>,
@@ -156,6 +158,7 @@ impl Renderer {
             game_ui: None,
             particles: None,
             decals: None,
+            overlays: None,
             ui_free: Vec::new(),
             ui_images: std::collections::HashMap::new(),
             pool: crate::graph::TexturePool::default(),
@@ -385,6 +388,7 @@ impl Renderer {
         self.game_ui = None;
         self.particles = None;
         self.decals = None;
+        self.overlays = None;
         self.ui = None;
         self.timer = None;
         self.pool = crate::graph::TexturePool::default();
@@ -573,6 +577,14 @@ impl Renderer {
         )
         .inspect_err(|error| tracing::error!("Декали недоступны: {error}"))
         .ok();
+        self.overlays = crate::overlays::OverlayRenderer::new(
+            &gpu.device,
+            &self.shader_sources,
+            if hdr { HDR_FORMAT } else { view_format },
+            hdr,
+        )
+        .inspect_err(|error| tracing::error!("Наложения недоступны: {error}"))
+        .ok();
         self.ui = Some(egui_wgpu::Renderer::new(
             &gpu.device,
             view_format,
@@ -748,7 +760,7 @@ impl Renderer {
                 self.text.as_mut(),
                 self.sprites.as_mut(),
                 self.particles.as_mut(),
-                self.decals.as_mut(),
+                (self.decals.as_mut(), self.overlays.as_mut()),
                 self.game_ui.as_mut(),
                 None, // интерфейс не снимаем: кадр сцены, а не экрана
                 &mut self.pool,
@@ -840,7 +852,7 @@ impl Renderer {
             self.text.as_mut(),
             self.sprites.as_mut(),
             self.particles.as_mut(),
-            self.decals.as_mut(),
+            (self.decals.as_mut(), self.overlays.as_mut()),
             self.game_ui.as_mut(),
             self.ui.as_mut(),
             &mut self.pool,
@@ -1036,7 +1048,11 @@ fn execute_graph(
     mut text: Option<&mut TextRenderer>,
     mut sprites: Option<&mut crate::sprites::SpriteRenderer>,
     mut particles: Option<&mut crate::particles::ParticleRenderer>,
-    mut decals: Option<&mut crate::decals::DecalRenderer>,
+    // Проекции на кадр: декали и наложения (ИГ-06)
+    (mut decals, mut overlays): (
+        Option<&mut crate::decals::DecalRenderer>,
+        Option<&mut crate::overlays::OverlayRenderer>,
+    ),
     mut game_ui: Option<&mut crate::game_ui::GameUiRenderer>,
     mut ui: Option<&mut egui_wgpu::Renderer>,
     pool: &mut crate::graph::TexturePool,
@@ -1064,7 +1080,9 @@ fn execute_graph(
     // Экранный контур (ИГ-03) тоже читает глубину — только с HDR, где есть его проход
     let contour = frame.snapshot.style.contour.is_some()
         && post.as_ref().is_some_and(|p| p.contour.is_some());
-    let depth_usage = if frame.snapshot.decals.items.is_empty() && !contour {
+    let projected =
+        !frame.snapshot.decals.items.is_empty() || !frame.snapshot.overlays.items.is_empty();
+    let depth_usage = if !projected && !contour {
         wgpu::TextureUsages::RENDER_ATTACHMENT
     } else {
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
@@ -1168,6 +1186,13 @@ fn execute_graph(
         contour.prepare(&gpu.queue, frame.snapshot, size, frame.alpha);
         if contour.has() {
             graph.add_pass(PassKind::Contour, &[depth], &[hdr]);
+        }
+    }
+    // Наложения — после декалей: клетка и путь поверх пятен на земле
+    if let Some(overlays) = overlays.as_deref_mut() {
+        overlays.prepare(&gpu.device, &gpu.queue, frame.snapshot, size, frame.alpha);
+        if overlays.has() {
+            graph.add_pass(PassKind::Overlays, &[depth], &[hdr.unwrap_or(target)]);
         }
     }
     if let Some(particles) = particles.as_deref_mut() {
@@ -1285,7 +1310,8 @@ fn execute_graph(
                 let keep_depth = world_text
                     || contour
                     || !frame.snapshot.particles.items.is_empty()
-                    || !frame.snapshot.decals.items.is_empty();
+                    || !frame.snapshot.decals.items.is_empty()
+                    || !frame.snapshot.overlays.items.is_empty();
                 let target = crate::scene::FrameTarget {
                     color: view(hdr).unwrap_or(frame.view),
                     depth: &transients[&depth],
@@ -1429,6 +1455,12 @@ fn execute_graph(
                 if let Some(decals) = decals.as_deref_mut() {
                     let color = view(hdr).unwrap_or(frame.view);
                     decals.render(&gpu.device, encoder, color, &transients[&depth], scene);
+                }
+            }
+            PassKind::Overlays => {
+                if let Some(overlays) = overlays.as_deref() {
+                    let color = view(hdr).unwrap_or(frame.view);
+                    overlays.render(&gpu.device, encoder, color, &transients[&depth]);
                 }
             }
             PassKind::Particles => {

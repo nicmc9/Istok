@@ -24,6 +24,7 @@ mod gpu_timer;
 mod graph;
 mod ktx;
 mod lights;
+mod overlays;
 mod particles;
 mod post;
 mod preprocess;

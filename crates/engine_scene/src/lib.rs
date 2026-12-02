@@ -10,6 +10,7 @@
 //! - [`Animator`] — граф анимаций ([`AnimGraph`], `*.animgraph.ron`): параметры, слои,
 //!   машины состояний; командует проигрывателем.
 //! - [`ParticleEmitter`] и [`Decal`] — частицы на CPU и проекция текстуры на геометрию.
+//! - [`SurfaceOverlay`] — клетки, пути и области на земле (ИГ-06), тоже проекцией.
 
 mod anim_graph;
 mod animation;
@@ -21,6 +22,7 @@ mod gltf_scene;
 mod ik;
 mod inertia;
 mod lod;
+mod overlay;
 mod pose;
 mod propagate;
 mod property;
@@ -49,6 +51,7 @@ pub use fx::{Decal, Particle, ParticleCloud, ParticleEmitter};
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
 pub use ik::{Ground, Ik, IkGoal, IkKind, Probe};
 pub use lod::{ANIM_LOD, ANIM_LOD_BUDGET, ANIM_LOD_DISTANCE, ANIM_TIME_SCALE};
+pub use overlay::{CellKind, OverlayShape, OverlayStyle, SurfaceOverlay};
 pub use propagate::{is_visible, propagate_transforms};
 pub use retarget::{HumanBone, Humanoid, RetargetError, retarget};
 pub use root_motion::RootMotion;
@@ -82,6 +85,7 @@ impl Plugin for ScenePlugin {
             .register_type::<Name>()
             .register_type::<fx::ParticleEmitter>()
             .register_type::<fx::Decal>()
+            .register_type::<SurfaceOverlay>()
             .register_type::<AmbientLight>();
         app.register_cvar(&lod::ANIM_LOD)
             .register_cvar(&lod::ANIM_LOD_DISTANCE)

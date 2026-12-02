@@ -335,6 +335,72 @@ fn golden_helmet_outline() {
     compare("helmet_outline", &both);
 }
 
+/// ИГ-06: наложения на полу и на кубе — клетки (квадрат и шестиугольник), путь с изломом,
+/// вогнутая область; на кубе фигура ложится на верхнюю грань, боковые не красятся.
+#[test]
+fn golden_overlays() {
+    use engine_math::Vec2;
+    use engine_scene::{Mesh3d, OverlayShape, OverlayStyle, SurfaceOverlay};
+    let Some(mut app) = scene_app("models/khronos/BoxTextured/BoxTextured.glb") else {
+        return;
+    };
+    let world = app.world_mut();
+    let plane = world
+        .resource_mut::<engine_assets::Assets<engine_assets::formats::Mesh>>()
+        .add(engine_assets::formats::Mesh::plane(6.0));
+    world.spawn((
+        Mesh3d {
+            mesh: plane,
+            materials: vec![None],
+        },
+        Transform::from_xyz(0.0, -0.5, 0.0),
+    ));
+    let style = |r: f32, g: f32, b: f32| {
+        OverlayStyle::fill([r, g, b, 0.5]).with_border([1.0, 1.0, 1.0, 0.9], 0.04)
+    };
+    let mut overlay = SurfaceOverlay::default();
+    for i in 0..5 {
+        #[allow(clippy::cast_precision_loss)]
+        let x = -1.6 + i as f32 * 0.45;
+        overlay.shapes.push(OverlayShape::cell(
+            Vec2::new(x, 1.0),
+            0.4,
+            style(0.2, 0.5, 1.0),
+        ));
+        overlay.shapes.push(OverlayShape::hex(
+            Vec2::new(x, 1.5),
+            0.4,
+            style(1.0, 0.4, 0.2),
+        ));
+    }
+    overlay.shapes.push(OverlayShape::path(
+        vec![
+            Vec2::new(-1.8, -0.2),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.6, -1.2),
+        ],
+        0.2,
+        style(1.0, 0.85, 0.2),
+    ));
+    overlay.shapes.push(OverlayShape::polygon(
+        vec![
+            Vec2::new(0.8, 0.4),
+            Vec2::new(1.8, 0.4),
+            Vec2::new(1.8, 1.4),
+            Vec2::new(1.3, 1.4),
+            Vec2::new(1.3, 0.9),
+            Vec2::new(0.8, 0.9),
+        ],
+        style(0.3, 1.0, 0.4),
+    ));
+    world.spawn((overlay, Transform::from_xyz(0.0, -0.5, 0.0)));
+    for _ in 0..3 {
+        app.update();
+    }
+    let shot = screenshot(&mut app);
+    compare("overlays", &shot);
+}
+
 #[test]
 fn golden_box_textured() {
     if let Some(shot) = render_scene("models/khronos/BoxTextured/BoxTextured.glb") {
