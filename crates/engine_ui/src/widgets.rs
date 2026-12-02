@@ -135,6 +135,7 @@ pub(crate) fn show_tooltip(
     mut commands: Commands,
     hover: Res<UiHover>,
     window: Res<Window>,
+    strings: Option<Res<engine_text::Strings>>,
     tooltips: Query<&UiTooltip>,
     mut entity: ResMut<TooltipEntity>,
     mut shown: Query<(&mut UiNode, &mut Text, &mut Visibility)>,
@@ -176,8 +177,14 @@ pub(crate) fn show_tooltip(
         }
         return;
     };
-    if text.content != tooltip.0 {
-        text.content.clone_from(&tooltip.0);
+    // «@ключ» — строка на языке игры (ИГ-10)
+    let content = strings
+        .as_deref()
+        .map_or(std::borrow::Cow::Borrowed(tooltip.0.as_str()), |s| {
+            s.resolve(&tooltip.0)
+        });
+    if text.content != content {
+        text.content = content.into_owned();
     }
     // Справа снизу от указателя; у правого края — слева, чтобы не уйти за экран
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]

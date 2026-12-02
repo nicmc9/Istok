@@ -37,6 +37,7 @@ engine_serialize = { path = "crates/engine_serialize" }
 engine_bridge = { path = "crates/engine_bridge" }
 engine_ui = { path = "crates/engine_ui" }
 engine_pick = { path = "crates/engine_pick" }
+engine_save = { path = "crates/engine_save" }
 
 # Сторонние (описание каждого — docs/crates.md)
 winit = "0.30.13"

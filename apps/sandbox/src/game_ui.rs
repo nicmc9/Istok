@@ -103,6 +103,8 @@ pub(crate) fn ui_demo(
     mut clicked: MessageReader<UiClicked>,
     mut screens: Query<(&Screen, &mut Visibility)>,
     mut bars: Query<&mut UiBar, With<HealthBar>>,
+    mut texts: Query<(&Name, &mut Localized)>,
+    mut asked: Local<usize>,
 ) {
     for click in clicked.read() {
         let Some(name) = click.name.as_deref() else {
@@ -122,6 +124,17 @@ pub(crate) fn ui_demo(
             "menu" => show(&mut screens, Screen::Menu, true),
             "close_menu" | "continue" | "new_game" => show(&mut screens, Screen::Menu, false),
             "fight" | "retreat" | "bye" => show(&mut screens, Screen::Dialogue, false),
+            // Множественное число (ИГ-10): ответ меняется с каждым вопросом
+            "count" => {
+                const SEEN: [i64; 5] = [1, 3, 5, 21, 112];
+                let n = SEEN[*asked % SEEN.len()];
+                *asked += 1;
+                for (name, mut text) in &mut texts {
+                    if name.as_str() == "body" {
+                        *text = Localized::new("dialogue.answer").with_count(n);
+                    }
+                }
+            }
             _ => {}
         }
     }

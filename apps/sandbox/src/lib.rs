@@ -32,6 +32,7 @@ pub fn run(launch: LaunchContext) -> Result<(), PlatformError> {
         .add_plugin(TextPlugin)
         .add_plugin(UiPlugin)
         .add_plugin(PickPlugin)
+        .add_plugin(SavePlugin)
         .add_plugin(SerializePlugin)
         .add_plugin(DebugPlugin)
         .add_plugin(ConsolePlugin)
@@ -108,6 +109,9 @@ impl Plugin for SandboxPlugin {
             Stage::Update,
             (pick::show_pick, overlays::animate, fx::add_orc_strikes),
         );
+        // Слоты (ИГ-10): ответы IndexedDB приходят позже команды
+        app.init_resource::<save::PendingSlots>()
+            .add_systems(Stage::Update, save::finish_slots);
         character::add_systems(app);
         // События столкновений регистрирует плагин физики — без него система не соберётся в мир
         if engine::physics::PHYSICS_ENABLED.get() {

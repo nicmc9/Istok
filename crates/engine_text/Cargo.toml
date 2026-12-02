@@ -15,6 +15,7 @@ engine_ecs = { workspace = true }
 engine_math = { workspace = true }
 engine_assets = { workspace = true }
 cosmic-text = { workspace = true }
+serde = { workspace = true }
 epaint_default_fonts = { workspace = true }
 tracing = { workspace = true }
 engine_scene = { workspace = true }

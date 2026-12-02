@@ -10,6 +10,7 @@
 //!         children: [
 //!             (name: Some("attack"), style: Some("button"), text: Some((content: Some("Атака"))),
 //!              tooltip: Some("12–15 урона, 85 %")),
+//!     // Текст и подсказка вида "@ключ" — строки языка игры (engine_text::Strings, ИГ-10)
 //!             (name: Some("wait"), style: Some("button"), text: Some((content: Some("Ждать")))),
 //!         ],
 //!     ),
@@ -333,6 +334,15 @@ pub fn spawn_screen(
         ));
     }
     if let Some(text) = merge_text(node.text.as_ref(), style.text.as_ref()) {
+        // «@ключ» — строка на языке игры (ИГ-10); `Localized` перепишет текст при смене языка
+        if let Some(key) = text
+            .content
+            .as_deref()
+            .and_then(|c| c.strip_prefix('@'))
+            .filter(|k| !k.starts_with('@'))
+        {
+            entity.insert(engine_text::Localized::new(key));
+        }
         entity.insert(build_text(&text, server));
     }
     if let Some(bar) = &node.bar {

@@ -1,0 +1,34 @@
+// Sandbox strings in English (ИГ-10) — also the fallback language.
+{
+    "menu.title": "Saga",
+    "menu.new_game": "New game",
+    "menu.continue": "Continue",
+    "menu.settings": "Settings",
+    "menu.close": "Close",
+
+    "dialogue.elder": "Elder",
+    "dialogue.body": "The enemy is coming. Our people are waiting for your decision, and there is little time left. What shall we do?",
+    "dialogue.fight": "We fight!",
+    "dialogue.retreat": "Retreat and save our people.",
+    "dialogue.secret": "[Will 5] I know another way.",
+    "dialogue.count": "How many are there?",
+    "dialogue.bye": "Later.",
+    "dialogue.answer": (
+        one: "The scout saw {n} orc. Just one — for now.",
+        other: "The scout saw {n} orcs.",
+    ),
+
+    "battle.attack": "Attack",
+    "battle.attack.tip": "12–15 damage, 85%",
+    "battle.defend": "Defend",
+    "battle.defend.tip": "Armor +3 until next turn",
+    "battle.skill": "Dash",
+    "battle.skill.tip": "Needs 2 will",
+    "battle.wait": "Wait",
+    "battle.menu": "Menu",
+
+    "name.ruk": "Ruk",
+    "name.orc": "Orc",
+    "name.fox": "Fox",
+    "name.aletta": "Aletta",
+}

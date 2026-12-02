@@ -1105,6 +1105,7 @@ dependencies = [
  "engine_pick",
  "engine_platform",
  "engine_render",
+ "engine_save",
  "engine_scene",
  "engine_serialize",
  "engine_text",
@@ -1369,6 +1370,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_save"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_ecs",
+ "engine_platform",
+ "js-sys",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "engine_scene"
 version = "0.1.0"
 dependencies = [
@@ -1411,6 +1426,7 @@ dependencies = [
  "engine_math",
  "engine_scene",
  "epaint_default_fonts",
+ "serde",
  "tracing",
 ]
 

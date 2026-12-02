@@ -20,6 +20,7 @@ mod font;
 mod layout;
 mod msdf;
 mod sdf;
+mod strings;
 mod text;
 
 use engine_assets::AssetAppExt;
@@ -34,6 +35,10 @@ pub use layout::TextSystem;
 /// вёрстка интерфейса идёт `.after(TextSystems)`.
 #[derive(engine_ecs::prelude::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TextSystems;
+pub use strings::{
+    Entry, LOCALE, LOCALE_FALLBACK, Localized, PluralCategory, PluralForms, StringTable, Strings,
+    plural_category,
+};
 pub use text::{Outline, PlacedGlyph, Text, TextAlign, TextLayout, TextMode};
 
 /// Подключает текст. Требует `AssetPlugin`.
@@ -43,13 +48,24 @@ pub struct TextPlugin;
 impl Plugin for TextPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<Text>()
+            .register_type::<Localized>()
+            .register_cvar(&LOCALE)
+            .register_cvar(&LOCALE_FALLBACK)
             .register_loader(FontLoader)
+            .add_data_asset::<StringTable>()
             .init_resource::<TextSystem>()
             .init_resource::<GlyphAtlas>()
+            .init_resource::<Strings>()
+            // Строки (ИГ-10): таблицы языка — до логики игры, ключи в `Text` — до вёрстки
+            .add_systems(Stage::PreUpdate, strings::sync_strings)
             .add_systems(
                 Stage::PostUpdate,
                 // [Rust] `.chain()` — системы кортежа выполняются строго по порядку
-                (layout::register_fonts, layout::layout_texts)
+                (
+                    strings::apply_localized,
+                    layout::register_fonts,
+                    layout::layout_texts,
+                )
                     .chain()
                     .in_set(TextSystems),
             );

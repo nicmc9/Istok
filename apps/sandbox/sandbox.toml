@@ -26,3 +26,7 @@ enabled = true
 
 [audio]
 enabled = false
+
+# Сохранения (ИГ-10): папка данных пользователя / istok-sandbox / saves; на Web — база IndexedDB
+[save]
+app = "istok-sandbox"

@@ -8,15 +8,15 @@
             (name: "dialogue", anchor: Left, offset: (8.0, -20.0), width: Percent(0.9), max_width: 360.0, layout: Column, align: Stretch, style: "window", children: [
                 (layout: Row, gap: 10.0, align: Center, children: [
                     (style: "portrait"),
-                    (style: "title", text: (content: "Старейшина")),
+                    (style: "title", text: (content: "@dialogue.elder")),
                 ]),
-                (style: "body", text: (content: "Враги приближаются. Люди ждут твоего решения, а времени почти не осталось. Что нам делать?")),
+                (name: "body", style: "body", text: (content: "@dialogue.body")),
                 (height: Px(112.0), layout: Column, gap: 6.0, align: Stretch, scroll: true, children: [
-                    (name: "fight", style: "option", text: (content: "Будем сражаться!")),
-                    (name: "retreat", style: "option", text: (content: "Отступим и сохраним людей.")),
-                    (name: "secret", style: "option", text: (content: "[Воля 5] Я знаю другой путь."), button: (disabled: true)),
-                    (name: "count", style: "option", text: (content: "Сколько их?")),
-                    (name: "bye", style: "option", text: (content: "Позже.")),
+                    (name: "fight", style: "option", text: (content: "@dialogue.fight")),
+                    (name: "retreat", style: "option", text: (content: "@dialogue.retreat")),
+                    (name: "secret", style: "option", text: (content: "@dialogue.secret"), button: (disabled: true)),
+                    (name: "count", style: "option", text: (content: "@dialogue.count")),
+                    (name: "bye", style: "option", text: (content: "@dialogue.bye")),
                 ]),
             ]),
         ],

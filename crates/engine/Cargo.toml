@@ -26,6 +26,7 @@ engine_console = { workspace = true }
 engine_serialize = { workspace = true }
 engine_ui = { workspace = true }
 engine_pick = { workspace = true }
+engine_save = { workspace = true }
 engine_physics = { workspace = true, optional = true }
 engine_physics_rapier = { workspace = true, optional = true }
 engine_audio = { workspace = true, optional = true }

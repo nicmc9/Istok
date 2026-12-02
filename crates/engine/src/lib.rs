@@ -36,6 +36,8 @@ pub use engine_bridge as bridge;
 /// Выбор объектов лучом из камеры (ИГ-05): `Pickable`, `Picked`, `Picking`.
 pub use engine_pick as pick;
 pub use engine_render as render;
+/// Сохранения игры (ИГ-10): слоты, атомарная запись, IndexedDB на Web.
+pub use engine_save as save;
 pub use engine_scene as scene;
 pub use engine_serialize as serialize;
 pub use engine_text as text;
@@ -81,12 +83,13 @@ pub mod prelude {
         HoverChanged, PickHit, PickHover, PickPlugin, Pickable, Picked, Picking,
     };
     pub use engine_render::{ClearColor, Color, DebugDraw, RenderPlugin, RenderStats, Ui};
+    pub use engine_save::{SavePlugin, SaveTask, Saves};
     pub use engine_scene::{
         AmbientLight, Camera, Decal, DirectionalLight, FitAxis, GlobalTransform, Mesh3d,
         ParticleEffect, Particles, PointLight, ScenePlugin, SceneRoot, SceneSpawned, SpotLight,
         Transform, Visibility,
     };
     pub use engine_serialize::{LoadScene, SerializePlugin};
-    pub use engine_text::{Font, Text, TextAlign, TextMode, TextPlugin};
+    pub use engine_text::{Font, Localized, Strings, Text, TextAlign, TextMode, TextPlugin};
     pub use engine_ui::{UiButton, UiClicked, UiInteraction, UiNode, UiPanel, UiPlugin};
 }

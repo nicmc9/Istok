@@ -53,6 +53,46 @@ fn platform_cache_dir() -> Option<PathBuf> {
     None
 }
 
+/// Каталог данных пользователя игры `app` (ИГ-10): сохранения, настройки. В отличие от кеша
+/// его не чистят — тут то, что игрок потерять не должен. `None` — нет файловой системы (Web:
+/// там IndexedDB) или она ещё недоступна.
+///
+/// macOS и iOS — `~/Library/Application Support/<app>`, Linux — `$XDG_DATA_HOME/<app>`
+/// (`~/.local/share`), Windows — `%APPDATA%\<app>` (переезжает с профилем), Android —
+/// внутренняя папка приложения.
+pub fn data_dir(app: &str) -> Option<PathBuf> {
+    platform_data_dir().map(|base| base.join(app))
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn platform_data_dir() -> Option<PathBuf> {
+    // HOME в iOS — контейнер приложения: Application Support в нём попадает в резервную копию
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Application Support"))
+}
+
+#[cfg(target_os = "linux")]
+fn platform_data_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+}
+
+#[cfg(target_os = "windows")]
+fn platform_data_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+#[cfg(target_os = "android")]
+fn platform_data_dir() -> Option<PathBuf> {
+    crate::android::app()?.internal_data_path()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn platform_data_dir() -> Option<PathBuf> {
+    None
+}
+
 /// Читает файл, поставляемый вместе с приложением: из папки `assets` внутри .app на iOS,
 /// из Android assets внутри APK. На desktop и Web не используется (там обычная папка и HTTP).
 pub fn read_bundled(path: &str) -> std::io::Result<Vec<u8>> {
