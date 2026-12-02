@@ -159,6 +159,49 @@ const TOOLS: &[Tool] = &[
         )],
     },
     Tool {
+        name: "shots",
+        about: "Кадры режиссёра сцены — именованные ракурсы для «было / стало».",
+        args: &[],
+    },
+    Tool {
+        name: "shot_add",
+        about: "Запомнить ракурс главной камеры как кадр режиссёра (то же имя — переписать).",
+        args: &[
+            ("name", "string", "имя кадра", true),
+            ("width", "integer", "ширина снимка (1280)", false),
+            ("height", "integer", "высота снимка (720)", false),
+        ],
+    },
+    Tool {
+        name: "shot",
+        about: "Снять кадр режиссёра: картинка PNG без интерфейса. Работает и при свёрнутом окне.",
+        args: &[
+            ("name", "string", "имя кадра (список — shots)", true),
+            (
+                "path",
+                "string",
+                "куда сохранить PNG (по умолчанию — временная папка)",
+                false,
+            ),
+        ],
+    },
+    Tool {
+        name: "diff",
+        about: "Сравнить два PNG одного размера: доля отличающихся пикселей и картинка разницы \
+                (отличия красным поверх серого первого снимка).",
+        args: &[
+            ("a", "string", "первый PNG («было»)", true),
+            ("b", "string", "второй PNG («стало»)", true),
+            (
+                "out",
+                "string",
+                "куда сохранить разницу (по умолчанию — временная папка)",
+                false,
+            ),
+            ("tolerance", "integer", "допуск канала 0–255 (8)", false),
+        ],
+    },
+    Tool {
         name: "pause",
         about: "Пауза логики: анимация, физика и правила стоят, кадры рисуются.",
         args: &[(
@@ -287,18 +330,34 @@ fn call(bridge: &mut Bridge, params: &Value) -> Value {
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    if name == "screenshot" && args.get("path").is_none() {
-        let path = std::env::temp_dir().join("istok-mcp-shot.png");
-        args["path"] = json!(path.to_string_lossy());
+    // Куда класть картинку, если агент не сказал: временная папка
+    let file_arg = match name {
+        "screenshot" | "shot" => Some("path"),
+        "diff" => Some("out"),
+        _ => None,
+    };
+    if let Some(key) = file_arg
+        && args.get(key).is_none()
+    {
+        let stem = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map_or_else(|| name.to_owned(), |shot| format!("{name}-{shot}"));
+        let path = std::env::temp_dir().join(format!("istok-mcp-{stem}.png"));
+        args[key] = json!(path.to_string_lossy());
     }
     let result = match bridge.ask(name, args) {
         Ok(result) => result,
         Err(error) => return tool_error(&error),
     };
     let text = serde_json::to_string_pretty(&result).unwrap_or_default();
-    if name == "screenshot"
-        && let Some(path) = result.get("path").and_then(Value::as_str)
-    {
+    let image = file_arg.and_then(|_| {
+        result
+            .get("path")
+            .or_else(|| result.get("out"))
+            .and_then(Value::as_str)
+    });
+    if let Some(path) = image {
         match std::fs::read(path) {
             Ok(png) => {
                 return json!({"content": [

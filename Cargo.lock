@@ -1225,6 +1225,7 @@ dependencies = [
  "engine_net",
  "engine_render",
  "engine_scene",
+ "tracing",
 ]
 
 [[package]]

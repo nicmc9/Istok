@@ -245,3 +245,46 @@ fn socket_roundtrip() {
     assert_eq!(got.result.unwrap()["name"], "Орк вожак");
     assert!(!broken.ok && broken.error.is_some());
 }
+
+#[test]
+fn shots_and_diff_without_render() {
+    let mut app = app();
+    let world = app.world_mut();
+    assert!(
+        run(world, "shot_add", json!({"name": "общий"})).is_err(),
+        "камеры нет"
+    );
+    world.spawn((
+        engine_scene::Camera::default(),
+        Transform::from_xyz(0.0, 2.0, 5.0),
+    ));
+    app.update();
+    let world = app.world_mut();
+    let added = run(world, "shot_add", json!({"name": "общий", "width": 64})).unwrap();
+    // Тот же кадр ещё раз — переписывается, а не дублируется
+    run(world, "shot_add", json!({"name": "общий"})).unwrap();
+    let shots = run(world, "shots", json!({})).unwrap();
+    assert_eq!(shots.as_array().unwrap().len(), 1, "{shots}");
+    assert_eq!(shots[0]["entity"], added["entity"]);
+    // Рендера в тесте нет — снять нельзя, ошибка сразу, а не ожидание
+    assert!(run(world, "shot", json!({"name": "общий"})).is_err());
+
+    let dir = std::env::temp_dir().join(format!("istok-bridge-diff-{}", std::process::id()));
+    let a = dir.join("a.png").to_string_lossy().into_owned();
+    let b = dir.join("b.png").to_string_lossy().into_owned();
+    let out = dir.join("out/diff.png").to_string_lossy().into_owned();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut image = engine_render::Screenshot {
+        width: 4,
+        height: 4,
+        data: [10u8, 20, 30, 255].repeat(16),
+    };
+    engine_render::save_png(&image, &a).unwrap();
+    image.data[0] = 200;
+    engine_render::save_png(&image, &b).unwrap();
+    let diff = run(world, "diff", json!({"a": a, "b": b, "out": out})).unwrap();
+    assert_eq!(diff["different"], 1, "{diff}");
+    assert_eq!(diff["total"], 16);
+    assert!(std::path::Path::new(&out).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

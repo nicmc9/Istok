@@ -58,6 +58,10 @@ cargo run -p sandbox -- --cvar dev.bridge=true --cvar render.headless=true   # �
 | `scene_save` | `path?` | в файл (`path`, `bytes`) или `text` |
 | `scene_load` | `path?` или `text?` | `entities`: созданные id (старые не удаляются) |
 | `screenshot` | `path?` | `path`, `width`, `height` — PNG ближайшего кадра |
+| `shots` | — | кадры режиссёра: `[{name, entity}]` |
+| `shot_add` | `name`, `width?` (1280), `height?` (720) | запомнить ракурс главной камеры (то же имя — переписать) |
+| `shot` | `name`, `path?` | снять кадр без окна и интерфейса → `path`, `width`, `height` |
+| `diff` | `a`, `b`, `out?`, `tolerance?` (8) | `different`, `total`, `share`, `max_delta`; картинка разницы в `out` |
 | `pause` | `on?` (true) | `paused` |
 | `step` | `count?` (1) | ставит паузу, выполняет шаги, отвечает `steps` |
 
@@ -86,8 +90,31 @@ cargo run -p sandbox -- --cvar sandbox.scene=orcs --cvar sandbox.orcs=50 --cvar 
 2. `get {entity}` → значение `Transform`.
 3. `set {entity, component: "Transform", value: <с другим translation>}`.
 4. `resources` → `AmbientLight`; `set_resource` с другой `intensity`.
-5. `screenshot` → кадр: орк на новом месте, сцена светлее.
+5. `screenshot` → кадр: орк на новом месте, сцена светлее. Или `shot_add` до правки и `shot` + `diff`
+   после — что именно изменилось.
 6. `pause`, `step {count: 60}` → ровно секунда логики.
+
+## Кадры режиссёра и «было / стало» (ИГ-18)
+
+Кадр режиссёра — компонент `Shot` (имя, угол обзора, размер) с `Transform`: именованный ракурс.
+Он хранится в файле сцены, как любой компонент с рефлексией. Снимок кадра рисуется отдельным
+проходом графа в свою текстуру — **окно может быть свёрнуто или перекрыто**, интерфейс (egui),
+экранный текст и подписи над точками в кадр не попадают: снимается сцена, а не экран.
+
+```
+shot_add {name: "брод"}                      # ракурс главной камеры → кадр
+shot {name: "брод", path: "shots/до.png"}    # было
+... правка ...
+shot {name: "брод", path: "shots/после.png"} # стало
+diff {a: "shots/до.png", b: "shots/после.png", out: "shots/разница.png"}
+```
+
+Картинка разницы: первый снимок блёклым серым, отличающиеся пиксели — красным (ярче — сильнее).
+Пиксель «другой», если канал отличается больше `tolerance` (8 — как в тесте картинок T-01;
+сравнение общее, `engine_render::diff_images`). В консоли — `shots`, `shot.add`, `shot`, `shot.diff`.
+
+`screenshot` снимает экран (с интерфейсом). Если окно скрыто и кадра экрана нет, он снимает без
+окна — с камеры кадра, но без интерфейса. Ожидание кадра или шагов дольше 20 с — ошибка с причиной.
 
 ## Пауза и шаги
 

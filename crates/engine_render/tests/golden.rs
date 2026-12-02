@@ -95,25 +95,17 @@ fn compare(name: &str, shot: &engine_render::Screenshot) {
         panic!("Эталона не было — создан {path}. Проверьте картинку и закоммитьте.");
     };
     let golden = golden.to_rgba8();
-    assert_eq!(
-        (golden.width(), golden.height()),
-        (shot.width, shot.height),
-        "размер кадра"
-    );
-
+    let golden = engine_render::Screenshot {
+        width: golden.width(),
+        height: golden.height(),
+        data: golden.into_raw(),
+    };
     // Допуск: отличие пикселя больше 8/255 по любому каналу — «другой» пиксель.
     // Таких допускается не больше 0.5% (сглаживание краёв, точность драйвера).
-    let different = golden
-        .as_raw()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(shot.data.as_chunks::<4>().0)
-        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 8))
-        .count();
-    let total = (shot.width * shot.height) as usize;
-    #[allow(clippy::cast_precision_loss)]
-    let share = different as f64 / total as f64;
+    // То же сравнение у кадров режиссёра (ИГ-18): `engine_render::diff_images`
+    let share = engine_render::diff_images(&golden, shot, 8)
+        .expect("размер кадра")
+        .share();
     if share > 0.005 {
         // CARGO_TARGET_TMPDIR — временная папка интеграционных тестов внутри общего target/
         let actual = format!("{}/golden-{name}-actual.png", env!("CARGO_TARGET_TMPDIR"));
@@ -163,6 +155,72 @@ fn device_loss_restores_the_frame() {
         different * 200 <= before.data.len() / 4,
         "после потери устройства отличается {different} пикселей"
     );
+}
+
+/// ИГ-18: кадр режиссёра с ракурса главной камеры — та же картинка, что кадр окна (без
+/// интерфейса его тут и нет); с другого ракурса — другая. Снимок не ждёт кадра окна.
+#[test]
+fn shot_matches_camera_view_and_differs_elsewhere() {
+    let Some(mut app) = scene_app("models/khronos/BoxTextured/BoxTextured.glb") else {
+        return;
+    };
+    let frame = screenshot(&mut app);
+    engine_render::add_shot_from_camera(app.world_mut(), "как камера", WIDTH, HEIGHT).unwrap();
+    let same = take_shot(&mut app, "как камера");
+    let diff = engine_render::diff_images(&frame, &same, 8).unwrap();
+    assert!(
+        diff.share() <= 0.005,
+        "кадр с ракурса камеры отличается на {:.2}%",
+        diff.share() * 100.0
+    );
+
+    app.world_mut().spawn((
+        engine_scene::Shot {
+            name: "сбоку".to_owned(),
+            width: 200,
+            height: 100,
+            ..Default::default()
+        },
+        Transform::from_xyz(-2.5, 0.5, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    let side = take_shot(&mut app, "сбоку");
+    assert_eq!((side.width, side.height), (200, 100));
+    let wrong = engine_render::request_shot(app.world_mut(), "нет такого");
+    assert!(wrong.is_err());
+
+    let other = take_shot(&mut app, "как камера");
+    let moved = {
+        let mut query = app.world_mut().query::<&mut Transform>();
+        // Повернуть кубик: тот же кадр должен стать другим
+        for mut transform in query.iter_mut(app.world_mut()) {
+            if transform.translation == Vec3::ZERO {
+                transform.rotation = engine_math::Quat::from_rotation_y(0.7);
+            }
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        take_shot(&mut app, "как камера")
+    };
+    let changed = engine_render::diff_images(&other, &moved, 8).unwrap();
+    assert!(
+        changed.share() > 0.02,
+        "поворот модели не виден в кадре: {:.2}%",
+        changed.share() * 100.0
+    );
+    assert_eq!(changed.image.width, WIDTH);
+}
+
+fn take_shot(app: &mut App, name: &str) -> engine_render::Screenshot {
+    let receiver = engine_render::request_shot(app.world_mut(), name).expect("кадр есть");
+    for _ in 0..100 {
+        app.update();
+        if let Some(result) = receiver.try_get() {
+            return result.expect("снимок кадра");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("снимок кадра «{name}» не получен");
 }
 
 #[test]

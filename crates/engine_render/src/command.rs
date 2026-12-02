@@ -53,6 +53,14 @@ impl Drop for UiTextures {
     }
 }
 
+/// Снимок с камеры в свою текстуру (ИГ-18): кадр режиссёра или скриншот, когда окно скрыто.
+pub(crate) struct Capture {
+    /// `None` — камера кадра (скриншот при скрытом окне).
+    pub camera: Option<crate::snapshot::CameraSnapshot>,
+    pub size: WindowSize,
+    pub reply: ReplySender<Result<Screenshot, String>>,
+}
+
 /// Снимок экрана: RGBA, 8 бит на канал, sRGB.
 #[derive(Debug, Clone)]
 pub struct Screenshot {
@@ -104,6 +112,8 @@ pub(crate) enum RenderCommand {
     Screenshot {
         reply: ReplySender<Result<Screenshot, String>>,
     },
+    /// Снимок с заданной камеры в свою текстуру (ИГ-18): без окна и без интерфейса.
+    Capture(Capture),
     /// Завершить работу рендера.
     Shutdown,
 }
@@ -127,6 +137,9 @@ impl std::fmt::Debug for RenderCommand {
             Self::UpdateShader { name, .. } => write!(f, "UpdateShader({name})"),
             Self::LoseDevice => write!(f, "LoseDevice"),
             Self::Screenshot { .. } => write!(f, "Screenshot"),
+            Self::Capture(capture) => {
+                write!(f, "Capture({}×{})", capture.size.width, capture.size.height)
+            }
             Self::Shutdown => write!(f, "Shutdown"),
         }
     }

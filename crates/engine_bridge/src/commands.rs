@@ -72,6 +72,22 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "path?",
         "снимок ближайшего кадра в PNG → путь, ширина, высота",
     ),
+    ("shots", "", "кадры режиссёра сцены: имя, entity"),
+    (
+        "shot_add",
+        "name, width?, height?",
+        "запомнить ракурс главной камеры как кадр (1280×720 по умолчанию)",
+    ),
+    (
+        "shot",
+        "name, path?",
+        "снять кадр режиссёра без окна и интерфейса → путь, ширина, высота",
+    ),
+    (
+        "diff",
+        "a, b, out?, tolerance?",
+        "сравнить два PNG: доля отличающихся пикселей, картинка разницы в out",
+    ),
     ("pause", "on?", "пауза логики (по умолчанию on = true)"),
     (
         "step",
@@ -124,7 +140,7 @@ impl Wait {
             Self::Screenshot { receiver, path } => {
                 let shot = receiver.try_get()?;
                 Some(shot.and_then(|shot| {
-                    engine_render::save_png(&shot, path)?;
+                    save_png(&shot, path)?;
                     Ok(json!({"path": path, "width": shot.width, "height": shot.height}))
                 }))
             }
@@ -159,6 +175,13 @@ pub fn handle(world: &mut World, request: &Request) -> Outcome {
             Ok(wait) => Outcome::Later(wait),
             Err(error) => done(Err(error)),
         },
+        "shots" => done(Ok(shots(world))),
+        "shot_add" => done(shot_add(world, args)),
+        "shot" => match shot(world, args) {
+            Ok(wait) => Outcome::Later(wait),
+            Err(error) => done(Err(error)),
+        },
+        "diff" => done(diff(args)),
         "pause" => done(Ok(pause(world, args))),
         "step" => Outcome::Later(step(world, args)),
         other => done(Err(format!("неизвестная команда «{other}» — список: help"))),
@@ -385,16 +408,88 @@ fn screenshot(world: &mut World, args: &Value) -> Result<Wait, String> {
     let path = optional_text(args, "path").map_or_else(
         || {
             let frame = world.get_resource::<Time>().map_or(0, Time::frame);
-            std::env::temp_dir()
-                .join(format!("istok-shot-{frame}.png"))
-                .to_string_lossy()
-                .into_owned()
+            temp_png(&format!("istok-screen-{frame}"))
         },
         str::to_owned,
     );
     let receiver = engine_render::try_request_screenshot(world)
         .ok_or("рендера нет: приложение без RenderPlugin")?;
     Ok(Wait::Screenshot { receiver, path })
+}
+
+fn shots(world: &mut World) -> Value {
+    Value::Array(
+        engine_render::shots(world)
+            .into_iter()
+            .map(|(name, entity)| json!({"name": name, "entity": entity.to_bits()}))
+            .collect(),
+    )
+}
+
+fn shot_add(world: &mut World, args: &Value) -> Result<Value, String> {
+    let name = text(args, "name")?;
+    let size = |key: &str, default: u32| {
+        args.get(key)
+            .and_then(Value::as_u64)
+            .map_or(Ok(default), |v| {
+                u32::try_from(v).map_err(|_| format!("{key}: {v}"))
+            })
+    };
+    let entity = engine_render::add_shot_from_camera(
+        world,
+        name,
+        size("width", 1280)?,
+        size("height", 720)?,
+    )?;
+    Ok(json!({"name": name, "entity": entity.to_bits()}))
+}
+
+fn shot(world: &mut World, args: &Value) -> Result<Wait, String> {
+    let name = text(args, "name")?;
+    let path = optional_text(args, "path")
+        .map_or_else(|| temp_png(&format!("istok-shot-{name}")), str::to_owned);
+    let receiver = engine_render::request_shot(world, name)?;
+    Ok(Wait::Screenshot { receiver, path })
+}
+
+fn diff(args: &Value) -> Result<Value, String> {
+    let tolerance = args
+        .get("tolerance")
+        .and_then(Value::as_u64)
+        .map_or(8, |t| u8::try_from(t).unwrap_or(u8::MAX));
+    let a = engine_render::load_png(text(args, "a")?)?;
+    let b = engine_render::load_png(text(args, "b")?)?;
+    let diff = engine_render::diff_images(&a, &b, tolerance)?;
+    let out = optional_text(args, "out").map(str::to_owned);
+    if let Some(out) = &out {
+        save_png(&diff.image, out)?;
+    }
+    Ok(json!({
+        "different": diff.different,
+        "total": diff.total,
+        "share": diff.share(),
+        "max_delta": diff.max_delta,
+        "out": out,
+    }))
+}
+
+/// PNG во временной папке.
+fn temp_png(stem: &str) -> String {
+    std::env::temp_dir()
+        .join(format!("{stem}.png"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Сохранить PNG, создав папку.
+fn save_png(shot: &engine_render::Screenshot, path: &str) -> Result<(), String> {
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    engine_render::save_png(shot, path)
 }
 
 fn pause(world: &mut World, args: &Value) -> Value {

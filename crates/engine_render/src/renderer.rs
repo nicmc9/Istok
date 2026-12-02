@@ -7,7 +7,7 @@ use engine_core::sync::triple_buffer::Consumer;
 use engine_platform::{Instant, WindowSize};
 
 use crate::caps::GpuCaps;
-use crate::command::{RenderCommand, Screenshot};
+use crate::command::{Capture, RenderCommand, Screenshot};
 use crate::events::RenderEvent;
 use crate::gpu::{Gpu, GpuInit};
 use crate::graph::{PassKind, RenderGraph, TextureDesc};
@@ -89,6 +89,8 @@ pub(crate) struct Renderer {
     /// Ресурсы, пришедшие до готовности GPU, — применятся после инициализации.
     pending: Vec<RenderCommand>,
     screenshots: Vec<ReplySender<Result<Screenshot, String>>>,
+    /// Снимки с камер в свои текстуры (ИГ-18).
+    captures: Vec<Capture>,
     ui: Option<egui_wgpu::Renderer>,
     /// Текст; `None` — шейдер текста не собрался (ошибка в логе).
     text: Option<TextRenderer>,
@@ -143,6 +145,7 @@ impl Renderer {
             post: None,
             pending: Vec::new(),
             screenshots: Vec::new(),
+            captures: Vec::new(),
             ui: None,
             text: None,
             sprites: None,
@@ -240,6 +243,7 @@ impl Renderer {
                 self.configure();
             }
             RenderCommand::Screenshot { reply } => self.screenshots.push(reply),
+            RenderCommand::Capture(capture) => self.captures.push(capture),
             RenderCommand::LoseDevice => {
                 if let Some(gpu) = &self.gpu {
                     // Флаг раньше destroy: ошибки вызовов до проверки в начале кадра — ожидаемые
@@ -381,6 +385,11 @@ impl Renderer {
         self.ui_free.clear();
         for reply in self.screenshots.drain(..) {
             reply.send(Err("устройство GPU потеряно".to_owned()));
+        }
+        for capture in self.captures.drain(..) {
+            capture
+                .reply
+                .send(Err("устройство GPU потеряно".to_owned()));
         }
         self.gpu = None;
         self.caps = GpuCaps::default();
@@ -623,7 +632,121 @@ impl Renderer {
             .store(self.snapshots.skipped(), Ordering::Relaxed);
     }
 
+    /// Кадр окна (или offscreen-цели) и снимки с камер (ИГ-18). `false` — кадр окна не
+    /// нарисован (окно скрыто, инициализация): потоку незачем крутиться.
     pub fn render_frame(&mut self) -> bool {
+        let drawn = self.render_target_frame();
+        if !drawn && !self.screenshots.is_empty() && self.gpu.is_some() {
+            // Окно скрыто (свёрнуто, перекрыто): кадра экрана не будет, ждать его скриншоту
+            // бесполезно. Снимаем без окна — с камеры кадра, но без интерфейса
+            if let Some(size) = self.target.as_ref().map(|target| target.size) {
+                for reply in self.screenshots.drain(..) {
+                    self.captures.push(Capture {
+                        camera: None,
+                        size,
+                        reply,
+                    });
+                }
+            }
+        }
+        if !self.captures.is_empty() {
+            self.render_captures();
+        }
+        drawn
+    }
+
+    /// Снимки с камер: каждый — свой проход графа в свою текстуру и своя отправка GPU.
+    /// Отдельная отправка обязательна: буферы кадра (камера, экземпляры) пишутся через
+    /// очередь, и второй проход в том же энкодере затёр бы данные первого.
+    fn render_captures(&mut self) {
+        let captures = std::mem::take(&mut self.captures);
+        let format = self.target.as_ref().and_then(|target| target.view_format);
+        let (Some(gpu), Some(scene), Some(format)) = (&self.gpu, &mut self.scene, format) else {
+            for capture in captures {
+                capture
+                    .reply
+                    .send(Err("рендер ещё не готов: нет GPU или цели".to_owned()));
+            }
+            return;
+        };
+        let snapshot = self.snapshots.current();
+        for capture in captures {
+            let _zone = tracing::trace_span!("capture").entered();
+            let max = gpu.device.limits().max_texture_dimension_2d;
+            let WindowSize { width, height } = capture.size;
+            if width == 0 || height == 0 || width > max || height > max {
+                capture.reply.send(Err(format!(
+                    "размер снимка {width}×{height}: нужно от 1 до {max}"
+                )));
+                continue;
+            }
+            // Своя камера — копия снимка кадра с другой камерой. Снимки редки, копия дешевле
+            // переделки графа под несколько камер (Б-09)
+            let replaced;
+            let shot_snapshot = match capture.camera {
+                Some(camera) => {
+                    let mut copy = snapshot.clone();
+                    copy.camera = Some(camera);
+                    // Экранный текст и подписи над точками посчитаны для главной камеры:
+                    // в кадре со своего ракурса они встали бы мимо и дали ложную разницу
+                    copy.text.overlay.clear();
+                    replaced = copy;
+                    &replaced
+                }
+                None => snapshot,
+            };
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("capture"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("capture"),
+                });
+            scene.flush_uploads(&gpu.device, &mut encoder);
+            let inputs = FrameInputs {
+                gpu,
+                view: &view,
+                view_format: format,
+                size: capture.size,
+                snapshot: shot_snapshot,
+                alpha: shot_snapshot.alpha(Instant::now()),
+                timer: None,
+            };
+            let (_, ui_commands) = execute_graph(
+                &inputs,
+                &mut encoder,
+                scene,
+                self.post.as_mut(),
+                self.text.as_mut(),
+                self.sprites.as_mut(),
+                self.particles.as_mut(),
+                self.decals.as_mut(),
+                None, // интерфейс не снимаем: кадр сцены, а не экрана
+                &mut self.pool,
+            );
+            let readback = crate::screenshot::copy_to_buffer(&gpu.device, &mut encoder, &texture);
+            scene.finish_uploads(&encoder);
+            gpu.queue
+                .submit(ui_commands.into_iter().chain([encoder.finish()]));
+            capture.reply.send(readback.read(&gpu.device));
+        }
+    }
+
+    /// Кадр цели: окна или offscreen-текстуры.
+    fn render_target_frame(&mut self) -> bool {
         if !self.can_render() {
             return false;
         }

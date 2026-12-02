@@ -200,6 +200,36 @@ impl Camera {
     }
 }
 
+/// Кадр режиссёра (ИГ-18): именованный ракурс, с которого снимается сцена — без окна и без
+/// интерфейса, своим размером. Смотрит вдоль −Z своего `Transform`, как камера. Основа
+/// «было / стало» после каждой правки: человек сохраняет ключевые ракурсы, агент снимает их.
+///
+/// Обычный компонент с рефлексией — хранится в файле сцены. Снять: `engine_render::request_shot`,
+/// консоль `shot`, мост `shot`. Ближняя и дальняя плоскости — от главной камеры.
+#[derive(Component, Debug, Clone, PartialEq, Reflect)]
+#[reflect(Component, Default)]
+#[require(Transform)]
+pub struct Shot {
+    /// Имя кадра: по нему кадр снимают.
+    pub name: String,
+    /// Угол обзора по меньшей стороне, радианы.
+    pub fov: f32,
+    /// Размер снимка в пикселях.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Shot {
+    fn default() -> Self {
+        Self {
+            name: "кадр".to_owned(),
+            fov: 50f32.to_radians(),
+            width: 1280,
+            height: 720,
+        }
+    }
+}
+
 /// Направленный свет (солнце). Светит вдоль −Z своего `Transform`.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
 #[reflect(Component, Default)]

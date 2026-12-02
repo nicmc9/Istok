@@ -166,7 +166,12 @@ struct Pending {
     id: serde_json::Value,
     wait: Wait,
     reply: ReplySender<Response>,
+    since: std::time::Instant,
 }
+
+/// Сколько ждать кадра или шагов, прежде чем ответить ошибкой. Меньше [`REPLY_TIMEOUT`]:
+/// агент должен узнать причину, а не получить «нет ответа».
+const WAIT_LIMIT: Duration = Duration::from_secs(20);
 
 /// Выполняет пришедшие запросы и отвечает на ожидающие. Главный поток, начало кадра.
 // [Rust] Система с `&mut World` — эксклюзивная: команды меняют что угодно в мире
@@ -182,6 +187,7 @@ fn serve(world: &mut World, mut pending: Local<Vec<Pending>>) {
                 id: request.id,
                 wait,
                 reply,
+                since: std::time::Instant::now(),
             }),
         }
     }
@@ -189,6 +195,13 @@ fn serve(world: &mut World, mut pending: Local<Vec<Pending>>) {
     for item in pending.drain(..) {
         match item.wait.poll(world) {
             Some(result) => item.reply.send(Response::new(item.id, result)),
+            None if item.since.elapsed() > WAIT_LIMIT => item.reply.send(Response::error(
+                item.id,
+                format!(
+                    "не дождался за {} с: рендер не рисует (нет GPU?) или логика стоит",
+                    WAIT_LIMIT.as_secs()
+                ),
+            )),
             None => still.push(item),
         }
     }

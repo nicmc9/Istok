@@ -10,15 +10,18 @@
 //!
 //! Окна: «Статистика» (кадры, рендер, ресурсы, сеть), «Переменные» (редактор CVar) и
 //! «Анимация» (слои, граф, IK, события выбранного персонажа; замедление времени).
+//!
+//! Консоль: кадры режиссёра — `shots`, `shot.add`, `shot`, `shot.diff` ([`shots`], ИГ-18).
 
 mod animation;
+pub mod shots;
 
 pub use animation::DEBUG_SKELETON;
 
 use std::collections::HashMap;
 
 use engine_assets::AssetServer;
-use engine_console::DEBUG_CONSOLE;
+use engine_console::{ConsoleAppExt, DEBUG_CONSOLE};
 use engine_core::{App, CVarSource, CVars, Plugin, Stage, Time};
 use engine_ecs::prelude::*;
 use engine_input::{Input, Key};
@@ -36,6 +39,8 @@ impl Plugin for DebugPlugin {
         app.register_cvar(&DEBUG_SKELETON)
             .init_resource::<FrameRates>()
             .init_resource::<animation::AnimationDebug>()
+            .init_resource::<shots::PendingShots>()
+            .add_systems(Stage::Update, shots::finish_shots)
             .add_systems(
                 Stage::Update,
                 (
@@ -48,6 +53,9 @@ impl Plugin for DebugPlugin {
                     animation::animation_window,
                 ),
             );
+        for command in shots::commands() {
+            app.add_console_command(command);
+        }
     }
 }
 

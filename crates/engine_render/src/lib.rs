@@ -30,6 +30,7 @@ mod scene;
 mod screenshot;
 mod shaders;
 mod shadows;
+mod shots;
 mod skin;
 mod smaa;
 mod snapshot;
@@ -60,6 +61,7 @@ pub use post::{
 pub use shadows::{
     RENDER_SHADOW_DEBUG, RENDER_SHADOW_DISTANCE, RENDER_SHADOW_SIZE, RENDER_SHADOWS,
 };
+pub use shots::{ImageDiff, add_shot_from_camera, diff_images, load_png, request_shot, shots};
 pub use skin::{RENDER_SKIN_BUDGET_MB, RENDER_SKIN_COMPUTE};
 pub use ui::{DEBUG_UI, Ui};
 pub use upload::RENDER_UPLOAD_BUDGET_MB;
