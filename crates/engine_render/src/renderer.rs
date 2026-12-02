@@ -1038,6 +1038,8 @@ fn execute_graph(
 ) -> (crate::scene::DrawStats, Vec<wgpu::CommandBuffer>) {
     let gpu = frame.gpu;
     let mut settings = frame.snapshot.post;
+    // Тональную компрессию задаёт стиль кадра (ИГ-02): для полос — мягче ACES
+    settings.tonemap = frame.snapshot.style.tonemap;
     // SMAA не создался — сглаживает FXAA
     if settings.smaa && post.as_ref().is_none_or(|p| p.smaa.is_none()) {
         settings.smaa = false;

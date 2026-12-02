@@ -247,6 +247,7 @@ fn register_cvars(app: &mut App) {
         .register_cvar(&RENDER_HEADLESS_WIDTH)
         .register_cvar(&RENDER_HEADLESS_HEIGHT)
         .register_cvar(&SCREENSHOT_PATH)
+        .register_cvar(&crate::style::RENDER_STYLE)
         .register_cvar(&SCREENSHOT_FRAME)
         .register_cvar(&SCREENSHOT_EXIT)
         .register_cvar(&crate::debug_draw::DEBUG_GRID)
@@ -278,6 +279,14 @@ impl Plugin for RenderPlugin {
             "RenderPlugin требует ScenePlugin: добавьте его раньше"
         );
         register_cvars(app);
+        // Пакеты стилей поверхности (ИГ-02) — данные проекта
+        app.init_resource::<crate::style::StyleCache>();
+        if app
+            .world()
+            .contains_resource::<engine_assets::AssetServer>()
+        {
+            engine_assets::AssetAppExt::add_data_asset::<crate::style::StylePack>(app);
+        }
         let headless = RENDER_HEADLESS.get();
         // Без окна нет цикла событий платформы — кадры рисует главный поток
         let mode = if headless {
@@ -358,6 +367,7 @@ impl Plugin for RenderPlugin {
                     crate::sprites::extract_sprites,
                     crate::decals::extract_decals,
                     crate::particles::extract_particles,
+                    crate::style::extract_style,
                     crate::extract::extract_frame,
                 )
                     .chain(),

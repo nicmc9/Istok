@@ -56,6 +56,10 @@ struct FrameUniform {
     shadow_params: [f32; 4],
     /// «Проекция × вид» слоёв теней прожекторов и граней точечных источников.
     local_shadows: [[[f32; 4]; 4]; LOCAL_SHADOW_LAYERS],
+    /// Стиль «полосы» (ИГ-02): x — сила ободка, y — ширина, z — сила блика, w — порог.
+    style: [f32; 4],
+    /// rgb — цвет ободка.
+    rim_color: [f32; 4],
 }
 
 #[repr(C)]
@@ -221,12 +225,43 @@ impl JointMode {
     }
 }
 
-/// Вариант PBR-пайплайна: 2 × 2 × 2 = 8 сочетаний.
+/// Вариант пайплайна поверхности: 2 × 2 × 2 × 2 = 16 сочетаний (с ИГ-02 — и стиль).
+// Ключ — набор независимых да/нет, перечисление сочетаний читалось бы хуже
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct PipelineKind {
     blend: bool,
     double_sided: bool,
     skinned: bool,
+    /// Полосы (`toon.wgsl`), иначе PBR.
+    toon: bool,
+}
+
+/// Рампа стиля «полосы» (ИГ-02) в группе кадра: своя по умолчанию и какая картинка сейчас.
+struct RampState {
+    default: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    bound: Option<AssetId<Image>>,
+    /// Картинку рампы перезалили (правка файла): группу кадра нужно собрать заново.
+    dirty: bool,
+}
+
+impl RampState {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        // Пока стиль кадра не дал свою — три ступени
+        let image = crate::style::ramp_image(3, 0.05, [0.35, 0.35, 0.4]);
+        Self {
+            default: create_texture(device, queue, &image).view,
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ramp"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            bound: None,
+            dirty: false,
+        }
+    }
 }
 
 /// Объект кадра. В список попадают и невидимые камере: тень может отбрасывать и то, что за кадром.
@@ -317,6 +352,7 @@ pub(crate) struct SceneRenderer {
     pipelines: HashMap<PipelineKind, wgpu::RenderPipeline>,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+    ramp: RampState,
     instance_data: Vec<InstanceData>,
     instance_buffer: Option<(wgpu::Buffer, u64)>,
     camera_batches: Vec<DrawBatch>,
@@ -357,7 +393,8 @@ pub(crate) struct SceneRenderer {
 /// Compute-скиннинг кадра: пайплайны чтения и группы, которые в него попали.
 struct SkinState {
     gpu: Option<crate::skin::SkinGpu>,
-    preskin: HashMap<(bool, bool), wgpu::RenderPipeline>,
+    /// (blend, двусторонний, полосы).
+    preskin: HashMap<(bool, bool, bool), wgpu::RenderPipeline>,
     jobs: Vec<PendingSkin>,
     instances: Vec<crate::skin::SkinInstance>,
     /// Куда в `instance_data` попал каждый объект кадра (сцена и все слои теней).
@@ -494,8 +531,14 @@ impl SceneRenderer {
         });
         let defaults = ShadowSettings::default();
         let shadows = ShadowResources::new(device, alignment, defaults.size, defaults.local_size);
-        let frame_bind_group =
-            create_frame_bind_group(device, &frame_layout, &frame_buffer, &shadows);
+        let ramp = RampState::new(device, queue);
+        let frame_bind_group = create_frame_bind_group(
+            device,
+            &frame_layout,
+            &frame_buffer,
+            &shadows,
+            (&ramp.default, &ramp.sampler),
+        );
         // Скелет без storage — 256 матриц (16 КБ). Со storage ёмкость — число матриц.
         let joint_stride = JOINTS_SIZE.div_ceil(alignment) * alignment;
         let joint_capacity = if joint_storage { 256 } else { 4 };
@@ -511,15 +554,7 @@ impl SceneRenderer {
             )
         };
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("material"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = material_sampler(device);
         let [white_srgb, white_linear, flat_normal] = fallback_textures(device, queue);
 
         let (pipelines, line_pipeline, shadows, skin) = assemble_pipelines(
@@ -549,6 +584,7 @@ impl SceneRenderer {
             pipelines,
             frame_buffer,
             frame_bind_group,
+            ramp,
             instance_data: Vec::new(),
             instance_buffer: None,
             camera_batches: Vec::new(),
@@ -665,6 +701,10 @@ impl SceneRenderer {
                         break;
                     }
                     let texture = upload_image_staged(device, encoder, &mut self.staging, &image);
+                    // Перезалили текущую рампу (правка файла) — группа кадра держит старую
+                    if self.ramp.bound == Some(id) {
+                        self.ramp.dirty = true;
+                    }
                     self.textures.insert(id, texture);
                     spent = spent.saturating_add(cost);
                 }
@@ -730,6 +770,9 @@ impl SceneRenderer {
             PendingUpload::Image { id: queued, .. } => *queued != id,
             PendingUpload::Mesh(_) => true,
         });
+        if self.ramp.bound == Some(id) {
+            self.ramp.dirty = true;
+        }
         self.textures.remove(&id);
     }
 
@@ -796,11 +839,37 @@ impl SceneRenderer {
             queue.write_buffer(&self.joint_buffer, 0, &self.joint_data);
         }
         self.upload_skin(device, queue);
+        // Рампа стиля: картинка ещё не на GPU — пока своя по умолчанию
+        let ramp = snapshot
+            .style
+            .ramp
+            .filter(|id| self.textures.contains_key(id));
+        if ramp != self.ramp.bound || self.ramp.dirty {
+            self.ramp.bound = ramp;
+            self.ramp.dirty = false;
+            self.rebuild_frame_group(device);
+        }
         let frame = self.frame_uniform(snapshot, &view_proj, &camera);
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         self.prepare_materials(device, snapshot);
         self.upload_lines(device, queue, snapshot);
         stats
+    }
+
+    /// Группа кадра заново: сменились карты теней или рампа стиля.
+    fn rebuild_frame_group(&mut self, device: &wgpu::Device) {
+        let ramp = self
+            .ramp
+            .bound
+            .and_then(|id| self.textures.get(&id))
+            .map_or(&self.ramp.default, |texture| &texture.view);
+        self.frame_bind_group = create_frame_bind_group(
+            device,
+            &self.frame_layout,
+            &self.frame_buffer,
+            &self.shadows,
+            (ramp, &self.ramp.sampler),
+        );
     }
 
     /// Каскады теней кадра; пересоздаёт карту, если сменился размер.
@@ -830,12 +899,7 @@ impl SceneRenderer {
                     ShadowMap::new(device, local_size, LOCAL_SHADOW_LAYERS, "shadow_local");
             }
             // Группа кадра ссылается на старые текстуры — пересоздаём
-            self.frame_bind_group = create_frame_bind_group(
-                device,
-                &self.frame_layout,
-                &self.frame_buffer,
-                &self.shadows,
-            );
+            self.rebuild_frame_group(device);
         }
 
         self.cascades = snapshot
@@ -988,6 +1052,10 @@ impl SceneRenderer {
                 blend: material.alpha_mode == AlphaMode::Blend,
                 double_sided: material.double_sided,
                 skinned: skin.is_some(),
+                // Стиль материала важнее стиля кадра (ИГ-02)
+                toon: material.shading.map_or(snapshot.style.toon, |shading| {
+                    shading == engine_assets::formats::Shading::Toon
+                }),
             };
             // [Rust] Считаем сразу: `material` — ссылка внутрь `self.materials`, и пока она
             // жива, вызвать `self.joint_slot(..)` (нужен `&mut self`) borrow checker не даст
@@ -1560,6 +1628,8 @@ impl SceneRenderer {
                 0.0,
             ],
             local_shadows,
+            style: snapshot.style.params,
+            rim_color: snapshot.style.rim_color,
         }
     }
 
@@ -1684,7 +1754,8 @@ impl SceneRenderer {
         if draw.shadow {
             pass.set_pipeline(&self.shadows.preskin[&draw.entry.masked]);
         } else {
-            let key = (draw.entry.kind.blend, draw.entry.kind.double_sided);
+            let kind = draw.entry.kind;
+            let key = (kind.blend, kind.double_sided, kind.toon);
             pass.set_pipeline(&self.skin.preskin[&key]);
         }
         pass.set_bind_group(1, draw.material, &[]);
@@ -1828,6 +1899,14 @@ fn create_layouts(
                 },
                 count: None,
             },
+            // Рампа стиля «полосы» (ИГ-02) и её сэмплер
+            texture(4),
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
         ],
     });
     let material = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1895,6 +1974,7 @@ fn create_frame_bind_group(
     layout: &wgpu::BindGroupLayout,
     buffer: &wgpu::Buffer,
     shadows: &ShadowResources,
+    (ramp, ramp_sampler): (&wgpu::TextureView, &wgpu::Sampler),
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("frame"),
@@ -1915,6 +1995,14 @@ fn create_frame_bind_group(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(&shadows.local.array_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(ramp),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(ramp_sampler),
             },
         ],
     })
@@ -1960,6 +2048,19 @@ impl ShadowResources {
 
 /// Текстуры-заглушки 1×1 для пустых слотов материала: белая sRGB, белая линейная,
 /// «плоская» нормаль (0, 0, 1).
+/// Сэмплер текстур материалов: повтор, трилинейная фильтрация.
+fn material_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("material"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    })
+}
+
 fn fallback_textures(device: &wgpu::Device, queue: &wgpu::Queue) -> [wgpu::TextureView; 3] {
     let solid = |rgba: [u8; 4], color_space| {
         let image = Image {
@@ -2325,7 +2426,7 @@ struct BuiltPipelines {
     pbr: HashMap<PipelineKind, wgpu::RenderPipeline>,
     lines: [wgpu::RenderPipeline; 2],
     shadows: HashMap<(bool, bool), wgpu::RenderPipeline>,
-    preskin: HashMap<(bool, bool), wgpu::RenderPipeline>,
+    preskin: HashMap<(bool, bool, bool), wgpu::RenderPipeline>,
     shadow_preskin: HashMap<bool, wgpu::RenderPipeline>,
 }
 
@@ -2353,6 +2454,7 @@ fn build_pipelines(
         &[]
     };
     let pbr = crate::shaders::compile(device, sources, "shaders/pbr.wgsl", &pbr_defines)?;
+    let toon = crate::shaders::compile(device, sources, "shaders/toon.wgsl", &pbr_defines)?;
     let debug = crate::shaders::compile(device, sources, "shaders/debug.wgsl", &pbr_defines)?;
     let shadow = crate::shaders::compile(device, sources, "shaders/shadow.wgsl", shadow_defines)?;
     let (preskin_module, shadow_preskin_module) = if read.is_some() {
@@ -2361,23 +2463,46 @@ fn build_pipelines(
             defines.push("HDR_OUTPUT");
         }
         let module = crate::shaders::compile(device, sources, "shaders/pbr.wgsl", &defines)?;
+        let toon = crate::shaders::compile(device, sources, "shaders/toon.wgsl", &defines)?;
         let shadow =
             crate::shaders::compile(device, sources, "shaders/shadow.wgsl", &["PRESKINNED"])?;
-        (Some(module), Some(shadow))
+        (Some((module, toon)), Some(shadow))
     } else {
         (None, None)
     };
     let [frame, material, joints, shadow_view] = layouts;
     crate::shaders::checked(device, || BuiltPipelines {
-        pbr: create_pipelines(device, [frame, material, joints], color_format, &pbr),
+        pbr: {
+            let mut all =
+                create_pipelines(device, [frame, material, joints], color_format, &pbr, false);
+            all.extend(create_pipelines(
+                device,
+                [frame, material, joints],
+                color_format,
+                &toon,
+                true,
+            ));
+            all
+        },
         lines: [
             create_line_pipeline(device, frame, color_format, &debug, false),
             create_line_pipeline(device, frame, color_format, &debug, true),
         ],
         shadows: create_shadow_pipelines(device, [shadow_view, material, joints], &shadow),
         preskin: match (preskin_module.as_ref(), read) {
-            (Some(module), Some(read)) => {
-                create_preskin_pipelines(device, [frame, material, read], color_format, module)
+            (Some((pbr, toon)), Some(read)) => {
+                let layouts = [frame, material, read];
+                let mut all = HashMap::new();
+                for (module, is_toon) in [(pbr, false), (toon, true)] {
+                    all.extend(
+                        create_preskin_pipelines(device, layouts, color_format, module)
+                            .into_iter()
+                            .map(|((blend, double), pipeline)| {
+                                ((blend, double, is_toon), pipeline)
+                            }),
+                    );
+                }
+                all
             }
             _ => HashMap::new(),
         },
@@ -2675,11 +2800,13 @@ fn create_shadow_preskin(
 }
 
 /// PBR-пайплайны для всех сочетаний: прозрачность × двусторонность × скиннинг.
+/// Пайплайны поверхности одного стиля (`toon` — шейдер полос, иначе PBR).
 fn create_pipelines(
     device: &wgpu::Device,
     layouts: [&wgpu::BindGroupLayout; 3],
     color_format: wgpu::TextureFormat,
     shader: &wgpu::ShaderModule,
+    toon: bool,
 ) -> HashMap<PipelineKind, wgpu::RenderPipeline> {
     // Обычным мешам группа костей не нужна.
     let static_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2700,6 +2827,7 @@ fn create_pipelines(
                     blend,
                     double_sided,
                     skinned,
+                    toon,
                 };
                 let layout = if skinned {
                     &skinned_layout

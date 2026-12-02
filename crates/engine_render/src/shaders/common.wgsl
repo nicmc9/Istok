@@ -29,6 +29,10 @@ struct Frame {
     shadow_params: vec4<f32>,     // x = 1 — тени есть, y = 1 — подсветить каскады
     // Слои теней прожекторов (1 на источник) и точечных (6 граней: +X −X +Y −Y +Z −Z)
     local_shadows: array<mat4x4<f32>, 16>,
+    // Стиль «полосы» (ИГ-02): x — сила ободка, y — его ширина, z — сила блика, w — порог блика
+    style: vec4<f32>,
+    // rgb — цвет ободка
+    rim_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

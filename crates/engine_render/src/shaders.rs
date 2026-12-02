@@ -16,6 +16,8 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("shaders/mesh.wgsl", include_str!("shaders/mesh.wgsl")),
     ("shaders/skin.wgsl", include_str!("shaders/skin.wgsl")),
     ("shaders/pbr.wgsl", include_str!("shaders/pbr.wgsl")),
+    ("shaders/surface.wgsl", include_str!("shaders/surface.wgsl")),
+    ("shaders/toon.wgsl", include_str!("shaders/toon.wgsl")),
     ("shaders/shadow.wgsl", include_str!("shaders/shadow.wgsl")),
     ("shaders/debug.wgsl", include_str!("shaders/debug.wgsl")),
     ("shaders/text.wgsl", include_str!("shaders/text.wgsl")),
@@ -77,4 +79,57 @@ fn pop_scope(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
     // В браузере блокировать нельзя; горячей перезагрузки на Web нет — проверку пропускаем
     drop(scope.pop());
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Устройство GPU для проверки шейдеров; `None` — GPU нет (тест пропускается).
+    fn device() -> Option<wgpu::Device> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter =
+            pollster_block(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        let (device, _) =
+            pollster_block(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        Some(device)
+    }
+
+    /// Ждать future без исполнителя: на native запросы wgpu завершаются сразу.
+    fn pollster_block<F: std::future::Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// ИГ-02: все варианты шейдеров поверхности собираются — и те, что на этой машине не
+    /// нужны (без HDR — старые GPU и GLES, кости в uniform — без storage в вершинах).
+    #[test]
+    fn surface_shader_permutations_compile() {
+        let Some(device) = device() else {
+            eprintln!("Пропуск: нет GPU");
+            return;
+        };
+        let sources = embedded_sources();
+        for name in ["shaders/pbr.wgsl", "shaders/toon.wgsl"] {
+            for hdr in [false, true] {
+                for skin in [None, Some("JOINT_STORAGE"), Some("PRESKINNED")] {
+                    let mut defines = Vec::new();
+                    if hdr {
+                        defines.push("HDR_OUTPUT");
+                    }
+                    defines.extend(skin);
+                    if let Err(error) = compile(&device, &sources, name, &defines) {
+                        panic!("{name} {defines:?}: {error}");
+                    }
+                }
+            }
+        }
+    }
 }

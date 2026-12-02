@@ -215,6 +215,16 @@ impl Mesh {
     }
 }
 
+/// Как освещена поверхность (ИГ-02). Обычно стиль задаёт камера (`SurfaceStyle` рендера),
+/// материал может быть исключением: честный металл в мультяшной сцене.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shading {
+    /// Кук–Торранс, как в glTF.
+    Pbr,
+    /// Полосы по рампе, блик пятном, ободок.
+    Toon,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlphaMode {
     Opaque,
@@ -237,6 +247,8 @@ pub struct Material {
     pub emissive_texture: Option<Handle<Image>>,
     pub alpha_mode: AlphaMode,
     pub double_sided: bool,
+    /// Свой стиль поверхности; `None` — как у камеры.
+    pub shading: Option<Shading>,
 }
 
 impl Asset for Material {}
@@ -257,6 +269,7 @@ impl Default for Material {
             emissive_texture: None,
             alpha_mode: AlphaMode::Opaque,
             double_sided: false,
+            shading: None,
         }
     }
 }
@@ -479,6 +492,7 @@ fn read_materials(document: &gltf::Document, images: &[Handle<Image>]) -> Vec<Ma
                     gltf::material::AlphaMode::Blend => AlphaMode::Blend,
                 },
                 double_sided: material.double_sided(),
+                shading: None,
             }
         })
         .collect()

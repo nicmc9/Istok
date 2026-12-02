@@ -43,6 +43,8 @@ pub(crate) struct FrameSnapshot {
     /// Коробки декалей. Рендер проецирует их текстуру по глубине кадра.
     pub decals: crate::decals::DecalList,
     pub post: crate::post::PostSettings,
+    /// Стиль поверхности кадра (ИГ-02): PBR или полосы, рампа, ободок, блик, тонмаппинг.
+    pub style: crate::style::StyleFrame,
     pub shadows: crate::shadows::ShadowSettings,
 }
 

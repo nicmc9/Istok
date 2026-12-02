@@ -36,6 +36,7 @@ mod skin;
 mod smaa;
 mod snapshot;
 mod sprites;
+mod style;
 mod text;
 mod touch;
 mod ui;
@@ -55,6 +56,7 @@ pub use frontend::{
     try_request_screenshot,
 };
 pub use lights::RENDER_LOCAL_SHADOW_SIZE;
+pub use post::Tonemap;
 pub use post::{
     RENDER_BLOOM, RENDER_BLOOM_INTENSITY, RENDER_BLOOM_THRESHOLD, RENDER_EXPOSURE, RENDER_FXAA,
     RENDER_HDR, RENDER_SMAA,
@@ -64,6 +66,9 @@ pub use shadows::{
 };
 pub use shots::{ImageDiff, add_shot_from_camera, diff_images, load_png, request_shot, shots};
 pub use skin::{RENDER_SKIN_BUDGET_MB, RENDER_SKIN_COMPUTE};
+pub use style::{
+    RENDER_STYLE, RimStyle, SpecularStyle, StylePack, StyleShading, SurfaceStyle, ramp_image,
+};
 pub use ui::{DEBUG_UI, Ui};
 pub use upload::RENDER_UPLOAD_BUDGET_MB;
 

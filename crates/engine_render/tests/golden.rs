@@ -223,6 +223,56 @@ fn take_shot(app: &mut App, name: &str) -> engine_render::Screenshot {
     panic!("снимок кадра «{name}» не получен");
 }
 
+/// ИГ-02: шлем в стиле «полосы» — свой эталон, и картинка заметно другая, чем у PBR.
+/// Шлем, а не кубик: на плоских гранях ступеням освещённости негде появиться.
+#[test]
+fn golden_helmet_toon() {
+    let Some(mut app) = scene_app("models/khronos/DamagedHelmet/DamagedHelmet.glb") else {
+        return;
+    };
+    let pbr = screenshot(&mut app);
+    let pack = engine_render::StylePack {
+        shading: engine_render::StyleShading::Toon,
+        bands: 3,
+        softness: 0.02,
+        shadow: [0.3, 0.3, 0.35],
+        rim: engine_render::RimStyle {
+            strength: 0.6,
+            width: 0.3,
+            color: [1.0, 0.9, 0.8],
+        },
+        specular: engine_render::SpecularStyle {
+            strength: 0.5,
+            threshold: 0.98,
+        },
+        tonemap: engine_render::Tonemap::Soft,
+        ..Default::default()
+    };
+    let world = app.world_mut();
+    let handle = world
+        .resource_mut::<engine_assets::Assets<engine_render::StylePack>>()
+        .add(pack);
+    let camera = world
+        .query_filtered::<engine_ecs::prelude::Entity, engine_ecs::prelude::With<Camera>>()
+        .single(world)
+        .unwrap();
+    world
+        .entity_mut(camera)
+        .insert(engine_render::SurfaceStyle(handle));
+    // Рампа строится и заливается на GPU за пару кадров
+    for _ in 0..10 {
+        app.update();
+    }
+    let toon = screenshot(&mut app);
+    let changed = engine_render::diff_images(&pbr, &toon, 8).unwrap();
+    assert!(
+        changed.share() > 0.05,
+        "полосы почти не отличаются от PBR: {:.2}%",
+        changed.share() * 100.0
+    );
+    compare("helmet_toon", &toon);
+}
+
 #[test]
 fn golden_box_textured() {
     if let Some(shot) = render_scene("models/khronos/BoxTextured/BoxTextured.glb") {

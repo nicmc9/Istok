@@ -17,6 +17,7 @@ pub(crate) struct MaterialData {
     pub emissive_texture: Option<AssetId<Image>>,
     pub alpha_mode: AlphaMode,
     pub double_sided: bool,
+    pub shading: Option<engine_assets::formats::Shading>,
 }
 
 impl From<&Material> for MaterialData {
@@ -35,6 +36,7 @@ impl From<&Material> for MaterialData {
             emissive_texture: id(&m.emissive_texture),
             alpha_mode: m.alpha_mode,
             double_sided: m.double_sided,
+            shading: m.shading,
         }
     }
 }

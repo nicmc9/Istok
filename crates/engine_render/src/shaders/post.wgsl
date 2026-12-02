@@ -10,7 +10,8 @@ struct PostParams {
     // 1 — выход в sRGB-текстуру (кодирует оборудование): пишем линейные значения
     tonemap_output_linear: u32,
     fxaa_output_linear: u32,
-    _pad0: u32,
+    // 0 — ACES, 1 — мягкая (стиль «полосы», ИГ-02)
+    tonemap: u32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -97,7 +98,11 @@ fn fs_bloom_up(in: FullscreenOutput) -> @location(0) vec4<f32> {
 fn fs_tonemap(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let hdr = sample_source(in.uv);
     let glow = textureSample(bloom, linear_sampler, in.uv).rgb;
-    let mapped = tonemap_aces((hdr + glow * params.bloom_intensity) * params.exposure);
+    let exposed = (hdr + glow * params.bloom_intensity) * params.exposure;
+    var mapped = tonemap_aces(exposed);
+    if (params.tonemap == 1u) {
+        mapped = tonemap_soft(exposed);
+    }
     if (params.tonemap_output_linear == 1u) {
         return vec4<f32>(mapped, 1.0);
     }

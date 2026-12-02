@@ -49,6 +49,17 @@ pub(crate) const BLOOM_NAMES: [&str; BLOOM_LEVELS] =
 pub(crate) const BLOOM_UP_NAMES: [&str; BLOOM_LEVELS - 1] =
     ["bloom_up0", "bloom_up1", "bloom_up2", "bloom_up3"];
 
+/// Тональная компрессия HDR → экранные цвета (ИГ-02: задаёт пакет стиля).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+pub enum Tonemap {
+    /// ACES (Narkowicz): контрастно, насыщенно — для PBR.
+    #[default]
+    Aces,
+    /// Мягкий плечевой изгиб (расширенный Рейнхард): середина почти линейна, ступени полос
+    /// не съедаются.
+    Soft,
+}
+
 /// Настройки постэффектов кадра (из CVar `render.*`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PostSettings {
@@ -59,6 +70,8 @@ pub(crate) struct PostSettings {
     pub fxaa: bool,
     /// SMAA вместо FXAA.
     pub smaa: bool,
+    /// Ставит стиль кадра (`StyleFrame`), не CVar.
+    pub tonemap: Tonemap,
 }
 
 impl PostSettings {
@@ -78,6 +91,7 @@ impl PostSettings {
             exposure: RENDER_EXPOSURE.get(),
             fxaa: RENDER_FXAA.get(),
             smaa: RENDER_SMAA.get(),
+            tonemap: Tonemap::Aces,
         }
     }
 }
@@ -91,6 +105,7 @@ impl Default for PostSettings {
             exposure: 1.0,
             fxaa: true,
             smaa: false,
+            tonemap: Tonemap::Aces,
         }
     }
 }
@@ -103,7 +118,9 @@ struct PostParams {
     bloom_threshold: f32,
     tonemap_output_linear: u32,
     fxaa_output_linear: u32,
-    _pad: [u32; 3],
+    /// 0 — ACES, 1 — мягкая.
+    tonemap: u32,
+    _pad: [u32; 2],
 }
 
 /// Можно ли на этом GPU рисовать в HDR-текстуру и фильтровать её.
@@ -275,7 +292,11 @@ impl PostRenderer {
             bloom_threshold: settings.bloom_threshold.max(0.0),
             tonemap_output_linear: u32::from(tonemap_linear),
             fxaa_output_linear: u32::from(fxaa_linear),
-            _pad: [0; 3],
+            tonemap: match settings.tonemap {
+                Tonemap::Aces => 0,
+                Tonemap::Soft => 1,
+            },
+            _pad: [0; 2],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
     }

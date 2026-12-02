@@ -1,0 +1,3 @@
+// PBR как по умолчанию (ИГ-02): Кук–Торранс и ACES. Чтобы вернуть стиль из консоли:
+// render.style styles/pbr.style.ron (или пустую строку).
+(shading: Pbr, tonemap: Aces)

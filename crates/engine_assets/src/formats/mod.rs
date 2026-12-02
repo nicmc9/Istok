@@ -16,7 +16,7 @@ pub use self::animation::{
 pub use self::compress::{Channel, PackedCurve, compress, skeleton_height};
 pub use self::data::{DataLoader, parse as parse_data};
 pub use self::gltf::{
-    AlphaMode, Gltf, GltfLoader, Material, Mesh, MorphTarget, Node, Primitive, Skin,
+    AlphaMode, Gltf, GltfLoader, Material, Mesh, MorphTarget, Node, Primitive, Shading, Skin,
 };
 pub use self::image::{ColorSpace, Image, ImageLoader};
 pub use self::shader::{Shader, ShaderLoader};
