@@ -8,6 +8,8 @@ struct ParticleUniform {
     view_proj: mat4x4<f32>,
     right: vec4<f32>,
     up: vec4<f32>,
+    // xyz — позиция камеры (вертикальные и вдоль скорости поворачиваются к ней)
+    eye: vec4<f32>,
     // x = 1 — кодировать sRGB в шейдере (цель без sRGB-вида и без HDR)
     extra: vec4<f32>,
 }
@@ -15,6 +17,8 @@ struct ParticleUniform {
 struct Instance {
     @location(0) center_size: vec4<f32>,
     @location(1) color: vec4<f32>,
+    // xyz — вытягивание вдоль скорости, w — ориентация (0 к камере, 1 вертикально, 2 по скорости)
+    @location(2) axis: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> particle: ParticleUniform;
@@ -48,7 +52,31 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Instance) -> VertexOutput {
     let corner = CORNER[id];
     let center = inst.center_size.xyz;
     let size = inst.center_size.w;
-    let world = center + particle.right.xyz * corner.x * size + particle.up.xyz * corner.y * size;
+    var right = particle.right.xyz;
+    var up = particle.up.xyz;
+    var height = size;
+    let mode = u32(inst.axis.w + 0.5);
+    let to_eye = particle.eye.xyz - center;
+    if (mode == 1u) {
+        // Стоит по миру: вверх — Y, вбок — поперёк взгляда
+        up = vec3<f32>(0.0, 1.0, 0.0);
+        let side = cross(up, to_eye);
+        if (dot(side, side) > 1e-8) {
+            right = normalize(side);
+        }
+    } else if (mode == 2u) {
+        // Вдоль скорости: длиннее на быстром ходу
+        let len = length(inst.axis.xyz);
+        if (len > 1e-5) {
+            up = inst.axis.xyz / len;
+            let side = cross(up, to_eye);
+            if (dot(side, side) > 1e-8) {
+                right = normalize(side);
+            }
+            height = size + len;
+        }
+    }
+    let world = center + right * corner.x * size + up * corner.y * height;
     var out: VertexOutput;
     out.clip_position = particle.view_proj * vec4<f32>(world, 1.0);
     out.uv = UV[id];

@@ -108,7 +108,8 @@ pub fn setup(
             );
             (Vec3::new(0.0, 1.0, 0.0), 4.0)
         }
-        "fx" => (Vec3::new(0.0, 0.4, 0.0), 3.5),
+        // Частицы (ИГ-08): фонтан, факел, снег, искры удара орка
+        "fx" => (Vec3::new(0.0, 1.0, 0.0), 6.5),
         // Наложения (ИГ-06): тысяча клеток с бегущей подсветкой, путь через холм, область
         "overlays" => {
             model("models/orc/orc.glb", 2.0, Vec3::new(-2.7, 0.0, 0.9));
@@ -169,7 +170,10 @@ pub fn setup(
         } else {
             Vec3::new(0.0, 0.0, 2.3)
         };
-        spawn_effects(&mut commands, &mut images, at);
+        spawn_effects(&mut commands, &mut images, &server, at);
+        if scene.as_ref() == "fx" {
+            crate::fx::spawn(&mut commands, &server);
+        }
     }
     if scene.as_ref() == "character" {
         crate::character::spawn_course(&mut commands, &demo);
@@ -305,19 +309,18 @@ fn spawn_orc_crowd(commands: &mut Commands, server: &AssetServer) {
 
 /// Фонтан и пятно на полу. `at` — куда поставить: в `fx` в начало координат,
 /// в витрине — перед камерой, чтобы не пряталось в моделях.
-fn spawn_effects(commands: &mut Commands, images: &mut Assets<Image>, at: Vec3) {
-    let spark = images.add_named("sandbox://fx/spark", soft_disc(64));
+fn spawn_effects(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    server: &AssetServer,
+    at: Vec3,
+) {
     let stamp = images.add_named("sandbox://fx/stamp", ring(64));
-    let mut emitter = ParticleEmitter::new(spark);
-    emitter.rate = 36.0;
-    emitter.lifetime = 1.3;
-    emitter.speed = 2.2;
-    emitter.size = 0.28;
-    // Выше 1: после тональной компрессии они ярче освещённого пола, иначе тонут в нём.
-    emitter.color = [6.0, 2.2, 0.5, 1.0];
-    emitter.gravity = 3.2;
-    emitter.max = 160;
-    commands.spawn((emitter, Transform::from_translation(at + Vec3::Y * 0.15)));
+    // Фонтан искр — эффект из файла (ИГ-08)
+    commands.spawn((
+        Particles::new(server.load("fx/fountain.particles.ron")),
+        Transform::from_translation(at + Vec3::Y * 0.15),
+    ));
     // Локальный Z смотрит вверх: XY ложатся на пол, толщина — по вертикали.
     let mut decal = Decal::new(stamp);
     decal.color = [4.0, 0.25, 0.15, 1.0];
@@ -328,23 +331,6 @@ fn spawn_effects(commands: &mut Commands, images: &mut Assets<Image>, at: Vec3) 
             .looking_at(place + Vec3::NEG_Y, Vec3::Z)
             .with_scale(Vec3::new(1.1, 1.1, 0.3)),
     ));
-}
-
-fn soft_disc(size: u32) -> Image {
-    let mut data = vec![0u8; (size * size * 4) as usize];
-    let center = f32::from(u16::try_from(size / 2).unwrap_or(0));
-    let radius = center.max(1.0);
-    for y in 0..size {
-        for x in 0..size {
-            let dx = f32::from(u16::try_from(x).unwrap_or(0)) - center;
-            let dy = f32::from(u16::try_from(y).unwrap_or(0)) - center;
-            let t = 1.0 - (dx * dx + dy * dy).sqrt() / radius;
-            let alpha = byte(t.max(0.0) * t.max(0.0));
-            let offset = ((y * size + x) * 4) as usize;
-            data[offset..offset + 4].copy_from_slice(&[255, 255, 255, alpha]);
-        }
-    }
-    image_with_mips(size, data)
 }
 
 fn ring(size: u32) -> Image {
@@ -370,28 +356,6 @@ fn ring(size: u32) -> Image {
         mips: Vec::new(),
         basis: Vec::new(),
     }
-}
-
-fn image_with_mips(size: u32, data: Vec<u8>) -> Image {
-    let mut image = Image {
-        width: size,
-        height: size,
-        color_space: ColorSpace::Srgb,
-        data,
-        mips: Vec::new(),
-        basis: Vec::new(),
-    };
-    image.generate_mips();
-    image
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss
-)]
-fn byte(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// Плоская сцена: атлас 2×2, четыре кадра и один спрайт, который их перебирает.

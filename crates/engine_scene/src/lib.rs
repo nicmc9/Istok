@@ -9,7 +9,8 @@
 //!   кадры спрайта и события ([`AnimEvent`]).
 //! - [`Animator`] — граф анимаций ([`AnimGraph`], `*.animgraph.ron`): параметры, слои,
 //!   машины состояний; командует проигрывателем.
-//! - [`ParticleEmitter`] и [`Decal`] — частицы на CPU и проекция текстуры на геометрию.
+//! - [`Particles`] и [`Decal`] — эффекты частиц из файлов (`*.particles.ron`, на CPU) и
+//!   проекция текстуры на геометрию.
 //! - [`SurfaceOverlay`] — клетки, пути и области на земле (ИГ-06), тоже проекцией.
 
 mod anim_graph;
@@ -23,6 +24,7 @@ mod ik;
 mod inertia;
 mod lod;
 mod overlay;
+mod particles;
 mod pose;
 mod propagate;
 mod property;
@@ -47,11 +49,15 @@ pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, MorphWeights,
     PointLight, Shot, SpotLight, Transform, TransformTreeChanged, Visibility,
 };
-pub use fx::{Decal, Particle, ParticleCloud, ParticleEmitter};
+pub use fx::Decal;
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
 pub use ik::{Ground, Ik, IkGoal, IkKind, Probe};
 pub use lod::{ANIM_LOD, ANIM_LOD_BUDGET, ANIM_LOD_DISTANCE, ANIM_TIME_SCALE};
 pub use overlay::{CellKind, OverlayShape, OverlayStyle, SurfaceOverlay};
+pub use particles::{
+    EffectOnEvent, EmitShape, EmitterDef, EmitterState, Particle, ParticleBlend, ParticleCloud,
+    ParticleEffect, ParticleFacing, Particles, Range, SpawnEffect, curve,
+};
 pub use propagate::{is_visible, propagate_transforms};
 pub use retarget::{HumanBone, Humanoid, RetargetError, retarget};
 pub use root_motion::RootMotion;
@@ -83,7 +89,8 @@ impl Plugin for ScenePlugin {
             .register_type::<SceneRoot>()
             .register_type::<ChildOf>()
             .register_type::<Name>()
-            .register_type::<fx::ParticleEmitter>()
+            .register_type::<Particles>()
+            .register_type::<EffectOnEvent>()
             .register_type::<fx::Decal>()
             .register_type::<SurfaceOverlay>()
             .register_type::<AmbientLight>();
@@ -93,6 +100,8 @@ impl Plugin for ScenePlugin {
             .register_cvar(&lod::ANIM_TIME_SCALE);
         app.init_resource::<AmbientLight>()
             .register_loader(anim_graph::AnimGraphLoader)
+            .add_data_asset::<ParticleEffect>()
+            .add_message::<SpawnEffect>()
             .add_systems(
                 Stage::PreUpdate,
                 (
@@ -114,7 +123,10 @@ impl Plugin for ScenePlugin {
                     animation::write_poses,
                     animation::send_anim_events,
                     property::apply_properties,
-                    fx::simulate,
+                    // Эффекты по событиям клипа — в тот же шаг, частицы считаются сразу
+                    particles::effects_on_events,
+                    particles::spawn_effects,
+                    particles::simulate,
                 )
                     .chain()
                     .in_set(AnimationSystems),

@@ -5,6 +5,7 @@
 
 mod camera;
 mod character;
+mod fx;
 mod game_ui;
 mod overlays;
 mod physics;
@@ -103,7 +104,10 @@ impl Plugin for SandboxPlugin {
                 ),
             );
         // В кортеже выше уже 20 систем — больше bevy не принимает
-        app.add_systems(Stage::Update, (pick::show_pick, overlays::animate));
+        app.add_systems(
+            Stage::Update,
+            (pick::show_pick, overlays::animate, fx::add_orc_strikes),
+        );
         character::add_systems(app);
         // События столкновений регистрирует плагин физики — без него система не соберётся в мир
         if engine::physics::PHYSICS_ENABLED.get() {
