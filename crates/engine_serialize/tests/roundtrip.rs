@@ -199,3 +199,95 @@ fn committed_demo_scene_still_loads() {
     let created = load_scene(app.world_mut(), &text).unwrap();
     assert!(created.len() > 40, "{}", created.len());
 }
+
+/// Ресурс игры, который пишется в сцену (как свет окружения у уровня).
+#[derive(Resource, Reflect, Debug, Clone, PartialEq, Default)]
+#[reflect(Resource, Default)]
+struct Weather {
+    wind: f32,
+    rain: bool,
+}
+
+/// Ресурс, которого при загрузке в мире нет.
+#[derive(Resource, Reflect, Debug, Clone, PartialEq, Default)]
+#[reflect(Resource, Default)]
+struct Missing {
+    value: u32,
+}
+
+#[test]
+fn resources_survive_roundtrip_and_are_not_entities() {
+    use engine_scene::AmbientLight;
+    let mut app = app();
+    app.register_type::<Weather>().init_resource::<Weather>();
+    let world = app.world_mut();
+    *world.resource_mut::<AmbientLight>() = AmbientLight {
+        color: [1.0, 0.5, 0.25],
+        intensity: 0.8,
+    };
+    *world.resource_mut::<Weather>() = Weather {
+        wind: 3.5,
+        rain: true,
+    };
+    world.spawn((Name::new("Лампа"), Transform::default()));
+    let text = save_scene(world).unwrap();
+    assert!(text.contains("resources"), "раздел ресурсов:\n{text}");
+    assert!(text.contains("AmbientLight") && text.contains("Weather"));
+    // Ресурс — не сущность сцены: в файле одна сущность
+    assert_eq!(text.matches("id:").count(), 1, "{text}");
+
+    // Другой уровень: ресурсы поменялись, сущности удалены — загрузка возвращает
+    let world = app.world_mut();
+    *world.resource_mut::<AmbientLight>() = AmbientLight::default();
+    world.resource_mut::<Weather>().wind = 0.0;
+    despawn_all(world);
+    let entities_before = count(world);
+    load_scene(world, &text).unwrap();
+    assert_eq!(world.resource::<AmbientLight>().intensity, 0.8);
+    assert_eq!(world.resource::<AmbientLight>().color, [1.0, 0.5, 0.25]);
+    assert_eq!(
+        *world.resource::<Weather>(),
+        Weather {
+            wind: 3.5,
+            rain: true
+        }
+    );
+    assert_eq!(
+        count(world),
+        entities_before + 1,
+        "ресурсы не создали лишних сущностей"
+    );
+    by_name(world, "Лампа");
+}
+
+#[test]
+fn scene_entities_do_not_include_resources() {
+    let mut app = app();
+    app.register_type::<Weather>().init_resource::<Weather>();
+    let world = app.world_mut();
+    world.spawn((Name::new("Лампа"), Transform::default()));
+    let scene = engine_serialize::scene_entities(world);
+    assert_eq!(
+        scene.len(),
+        1,
+        "удаление сцены перед загрузкой не тронет ресурсы"
+    );
+}
+
+#[test]
+fn old_files_without_resources_and_missing_resources_load() {
+    let mut app = app();
+    let world = app.world_mut();
+    // Файл до Б-20 — без раздела ресурсов
+    let old = r#"(entities: [(id: 0, components: { "bevy_ecs::name::Name": "Старая" })])"#;
+    load_scene(world, old).unwrap();
+    by_name(world, "Старая");
+    // Ресурс зарегистрирован, но в мире его нет — пропуск, сущности грузятся
+    app.register_type::<Missing>();
+    let world = app.world_mut();
+    let text = r#"(entities: [(id: 0, components: { "bevy_ecs::name::Name": "Новая" })],
+        resources: { "roundtrip::Missing": (value: 5) })"#;
+    load_scene(world, text).unwrap();
+    by_name(world, "Новая");
+    assert!(!world.contains_resource::<Missing>());
+}

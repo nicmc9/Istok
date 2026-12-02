@@ -277,8 +277,9 @@ impl Default for SpotLight {
     }
 }
 
-/// Рассеянный свет — одинаковый со всех сторон.
-#[derive(Resource, Debug, Clone, Copy)]
+/// Рассеянный свет — одинаковый со всех сторон. Сохраняется в файле сцены (Б-20).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Resource, Default)]
 pub struct AmbientLight {
     pub color: [f32; 3],
     pub intensity: f32,

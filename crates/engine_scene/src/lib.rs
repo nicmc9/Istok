@@ -80,7 +80,8 @@ impl Plugin for ScenePlugin {
             .register_type::<ChildOf>()
             .register_type::<Name>()
             .register_type::<fx::ParticleEmitter>()
-            .register_type::<fx::Decal>();
+            .register_type::<fx::Decal>()
+            .register_type::<AmbientLight>();
         app.register_cvar(&lod::ANIM_LOD)
             .register_cvar(&lod::ANIM_LOD_DISTANCE)
             .register_cvar(&lod::ANIM_LOD_BUDGET)

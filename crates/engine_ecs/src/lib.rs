@@ -50,7 +50,9 @@ pub mod prelude {
 /// через `dyn Reflect` — примерно как метаданные, которые в C++ генерирует Unreal Header Tool.
 pub mod reflect {
     pub use bevy_ecs::component::ComponentId;
-    pub use bevy_ecs::reflect::{AppTypeRegistry, ReflectComponent, ReflectMapEntities};
+    pub use bevy_ecs::reflect::{
+        AppTypeRegistry, ReflectComponent, ReflectMapEntities, ReflectResource,
+    };
     pub use bevy_ecs::relationship::RelationshipHookMode;
     pub use bevy_reflect::serde::{
         ReflectDeserializerProcessor, ReflectSerializerProcessor, TypedReflectDeserializer,

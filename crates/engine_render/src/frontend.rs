@@ -112,7 +112,9 @@ pub static SCREENSHOT_EXIT: CVar<bool> = CVar::new(
 pub struct RenderPlugin;
 
 /// Цвет фона. Меняйте в `FixedUpdate` — рендер плавно интерполирует между шагами.
-#[derive(Resource, Debug, Clone, Copy, Default)]
+/// Сохраняется в файле сцены (Б-20).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Reflect)]
+#[reflect(Resource, Default)]
 pub struct ClearColor(pub Color);
 
 /// Статистика рендера. Обновляется в начале кадра логики.
@@ -319,7 +321,8 @@ impl Plugin for RenderPlugin {
             }
         }
         app.add_message::<RenderEvent>();
-        app.init_resource::<ClearColor>()
+        app.register_type::<ClearColor>()
+            .init_resource::<ClearColor>()
             .init_resource::<RenderStats>()
             .init_resource::<crate::DebugDraw>()
             .init_resource::<crate::Ui>()

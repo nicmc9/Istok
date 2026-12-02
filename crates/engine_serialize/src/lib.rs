@@ -8,7 +8,10 @@
 //! - Хэндлы ресурсов пишутся путями. Ресурс, созданный кодом, сохраняется, только если он
 //!   добавлен с именем (`Assets::add_named`) — иначе в файле `None` и предупреждение в логе.
 //!
-//! Ресурсы ECS (`AmbientLight`, `ClearColor`...) в сцену не входят — только сущности.
+//! - Ресурсы ECS с `#[reflect(Resource)]` (свет окружения, цвет фона, эффекты звука) — раздел
+//!   `resources` (Б-20): при загрузке значения применяются к ресурсам мира. Ресурса нет в мире
+//!   (его плагин не подключён) — предупреждение, остальное загружается. В `bevy_ecs` 0.20 ресурс —
+//!   компонент на служебной сущности: такие сущности в список сущностей сцены не входят.
 
 mod format;
 
@@ -20,7 +23,7 @@ use engine_assets::{
 use engine_core::tasks::BoxedFuture;
 use engine_core::{App, Plugin, Stage};
 use engine_ecs::prelude::*;
-use engine_ecs::reflect::{AppTypeRegistry, ReflectComponent};
+use engine_ecs::reflect::{AppTypeRegistry, PartialReflect, ReflectComponent, ReflectResource};
 use engine_scene::SceneRoot;
 use serde::de::DeserializeSeed;
 
@@ -49,8 +52,13 @@ pub fn scene_entities(world: &mut World) -> Vec<Entity> {
 
 /// Сущности, которые попадут в файл, — по порядку создания.
 fn saved_entities(world: &mut World, registry: &engine_ecs::reflect::TypeRegistry) -> Vec<Entity> {
-    // Содержимое glTF-сцен пересоздаётся при загрузке — исключаем потомков SceneRoot
-    let mut excluded = HashSet::new();
+    // Содержимое glTF-сцен пересоздаётся при загрузке — исключаем потомков SceneRoot.
+    // Служебные сущности ресурсов — не сущности сцены (ресурсы пишутся отдельно)
+    let mut excluded: HashSet<Entity> = world
+        .resource_entities()
+        .iter()
+        .map(|(_, entity)| entity)
+        .collect();
     let mut roots = world.query_filtered::<Entity, With<SceneRoot>>();
     let mut stack: Vec<Entity> = Vec::new();
     for root in roots.iter(world) {
@@ -122,9 +130,25 @@ pub fn save_scene(world: &mut World) -> Result<String, SceneError> {
         saved.push(SavedEntity { id, components });
     }
 
+    // Ресурсы с `#[reflect(Resource)]`, по пути типа — для стабильных диффов
+    let mut resources: Vec<&dyn PartialReflect> = world
+        .resource_entities()
+        .iter()
+        .filter_map(|(component, entity)| {
+            let type_id = component_type(world, component)?;
+            registry.get_type_data::<ReflectResource>(type_id)?;
+            let reflect = registry.get_type_data::<ReflectComponent>(type_id)?;
+            reflect
+                .reflect(world.entity(entity))
+                .map(PartialReflect::as_partial_reflect)
+        })
+        .collect();
+    resources.sort_by_key(|r| r.reflect_type_path());
+
     let server = world.get_resource::<AssetServer>();
     let processor = SaveProcessor { ids: &ids, server };
     let scene = SceneSer {
+        resources: &resources,
         entities: &saved,
         registry: &registry,
         processor: &processor,
@@ -158,8 +182,8 @@ pub fn load_scene(world: &mut World, text: &str) -> Result<Vec<Entity>, SceneErr
             .map_err(|e| e.to_string())
         });
     let ids = std::mem::take(&mut processor.ids);
-    let entities = match parsed {
-        Ok(entities) => entities,
+    let scene = match parsed {
+        Ok(scene) => scene,
         Err(error) => {
             for entity in ids.into_values() {
                 world.despawn(entity);
@@ -167,8 +191,9 @@ pub fn load_scene(world: &mut World, text: &str) -> Result<Vec<Entity>, SceneErr
             return Err(SceneError::Load(error));
         }
     };
-    let mut created = Vec::with_capacity(entities.len());
-    for (entity, components) in entities {
+    apply_resources(world, &registry, &scene.resources);
+    let mut created = Vec::with_capacity(scene.entities.len());
+    for (entity, components) in scene.entities {
         let mut entity_mut = world.entity_mut(entity);
         for component in &components {
             let reflect = component
@@ -186,6 +211,37 @@ pub fn load_scene(world: &mut World, text: &str) -> Result<Vec<Entity>, SceneErr
         created.push(entity);
     }
     Ok(created)
+}
+
+/// Значения ресурсов из сцены — на ресурсы мира, на месте.
+fn apply_resources(
+    world: &mut World,
+    registry: &engine_ecs::reflect::TypeRegistry,
+    resources: &[Box<dyn PartialReflect>],
+) {
+    for value in resources {
+        let path = value.reflect_type_path();
+        let Some(info) = value.get_represented_type_info() else {
+            continue;
+        };
+        let type_id = info.type_id();
+        let reflect = registry
+            .get_type_data::<ReflectResource>(type_id)
+            .and(registry.get_type_data::<ReflectComponent>(type_id));
+        let Some(reflect) = reflect else {
+            tracing::warn!("Сцена: «{path}» — не ресурс, пропущен");
+            continue;
+        };
+        let entity = world
+            .components()
+            .get_id(type_id)
+            .and_then(|id| world.resource_entities().get(id));
+        let Some(entity) = entity else {
+            tracing::warn!("Сцена: ресурса «{path}» нет в мире (плагин не подключён) — пропущен");
+            continue;
+        };
+        reflect.apply(world.entity_mut(entity), value.as_ref());
+    }
 }
 
 /// Файл сцены (`.scene`, RON) как ресурс. Разбирается при создании сущностей — для этого

@@ -1,5 +1,8 @@
+// Цвет отражается: он внутри ресурса `ClearColor`, который пишется в файл сцены
+use engine_ecs::prelude::{Reflect, bevy_reflect};
+
 /// Цвет в линейном пространстве, компоненты 0..1.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
 pub struct Color {
     pub r: f32,
     pub g: f32,

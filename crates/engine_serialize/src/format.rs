@@ -7,8 +7,12 @@
 //!         "engine_physics::components::RigidBody": Dynamic,
 //!     }),
 //!     (id: 1, components: { "bevy_ecs::hierarchy::ChildOf": (0) }),
-//! ])
+//! ], resources: {
+//!     "engine_scene::components::AmbientLight": (color: (0.6, 0.7, 1.0), intensity: 0.15),
+//! })
 //! ```
+//!
+//! - Ресурсы ECS (`#[reflect(Resource)]`) — раздел `resources` (Б-20); в старых файлах его нет.
 //!
 //! - Ключ компонента — полный путь типа (`TypePath`), значение — данные через рефлексию.
 //! - Ссылка на сущность — номер `id` в этом же файле (а не id в мире: при загрузке сущности
@@ -91,14 +95,23 @@ impl ReflectSerializerProcessor for SaveProcessor<'_> {
 /// Сцена для записи.
 pub(crate) struct SceneSer<'a> {
     pub entities: &'a [SavedEntity<'a>],
+    /// Значения ресурсов ECS.
+    pub resources: &'a [&'a dyn PartialReflect],
     pub registry: &'a TypeRegistry,
     pub processor: &'a SaveProcessor<'a>,
 }
 
 impl Serialize for SceneSer<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut scene = serializer.serialize_struct("Scene", 1)?;
+        let mut scene = serializer.serialize_struct("Scene", 2)?;
         scene.serialize_field("entities", &EntitiesSer(self))?;
+        scene.serialize_field(
+            "resources",
+            &ValuesSer {
+                scene: self,
+                values: self.resources,
+            },
+        )?;
         scene.end()
     }
 }
@@ -125,19 +138,28 @@ impl Serialize for EntitySer<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut entity = serializer.serialize_struct("Entity", 2)?;
         entity.serialize_field("id", &self.entity.id)?;
-        entity.serialize_field("components", &ComponentsSer(self))?;
+        entity.serialize_field(
+            "components",
+            &ValuesSer {
+                scene: self.scene,
+                values: &self.entity.components,
+            },
+        )?;
         entity.end()
     }
 }
 
-struct ComponentsSer<'a>(&'a EntitySer<'a>);
+/// Значения по типам: `{ "путь::Типа": значение }` — компоненты сущности или ресурсы.
+struct ValuesSer<'a> {
+    scene: &'a SceneSer<'a>,
+    values: &'a [&'a dyn PartialReflect],
+}
 
-impl Serialize for ComponentsSer<'_> {
+impl Serialize for ValuesSer<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let scene = self.0.scene;
-        let components = &self.0.entity.components;
-        let mut map = serializer.serialize_map(Some(components.len()))?;
-        for component in components {
+        let scene = self.scene;
+        let mut map = serializer.serialize_map(Some(self.values.len()))?;
+        for component in self.values {
             map.serialize_entry(
                 component.reflect_type_path(),
                 &TypedReflectSerializer::with_processor(
@@ -224,29 +246,39 @@ impl<'de> Visitor<'de> for ParentId {
 /// Прочитанная сущность: созданная сущность мира и значения компонентов.
 pub(crate) type LoadedEntity = (Entity, Vec<Box<dyn PartialReflect>>);
 
-/// Чтение сцены: `(entities: [...])`.
+/// Прочитанная сцена: сущности и значения ресурсов.
+pub(crate) struct LoadedScene {
+    pub entities: Vec<LoadedEntity>,
+    pub resources: Vec<Box<dyn PartialReflect>>,
+}
+
+/// Чтение сцены: `(entities: [...], resources: {...})`.
 pub(crate) struct SceneSeed<'a, 'w> {
     pub registry: &'a TypeRegistry,
     pub processor: &'a mut LoadProcessor<'w>,
 }
 
+const SCENE_FIELDS: &[&str] = &["entities", "resources"];
+
 impl<'de> DeserializeSeed<'de> for SceneSeed<'_, '_> {
-    type Value = Vec<LoadedEntity>;
+    type Value = LoadedScene;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_struct("Scene", &["entities"], self)
+        deserializer.deserialize_struct("Scene", SCENE_FIELDS, self)
     }
 }
 
 impl<'de> Visitor<'de> for SceneSeed<'_, '_> {
-    type Value = Vec<LoadedEntity>;
+    type Value = LoadedScene;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("сцена (entities: [...])")
+        f.write_str("сцена (entities: [...], resources: {...})")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut entities = None;
+        // Файлы до Б-20 без ресурсов
+        let mut resources = Vec::new();
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "entities" => {
@@ -255,10 +287,20 @@ impl<'de> Visitor<'de> for SceneSeed<'_, '_> {
                         processor: &mut *self.processor,
                     })?);
                 }
-                other => return Err(A::Error::unknown_field(other, &["entities"])),
+                "resources" => {
+                    resources = map.next_value_seed(ComponentsSeed {
+                        registry: self.registry,
+                        processor: &mut *self.processor,
+                    })?;
+                }
+                other => return Err(A::Error::unknown_field(other, SCENE_FIELDS)),
             }
         }
-        entities.ok_or_else(|| A::Error::missing_field("entities"))
+        let entities = entities.ok_or_else(|| A::Error::missing_field("entities"))?;
+        Ok(LoadedScene {
+            entities,
+            resources,
+        })
     }
 }
 
@@ -351,7 +393,7 @@ impl<'de> Visitor<'de> for ComponentsSeed<'_, '_> {
     type Value = Vec<Box<dyn PartialReflect>>;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("компоненты { \"путь::Типа\": значение }")
+        f.write_str("значения по типам { \"путь::Типа\": значение }")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
