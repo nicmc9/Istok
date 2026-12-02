@@ -11,11 +11,12 @@ use crate::graph::PassKind;
 
 /// Проходы, время которых меряем. Индекс — слот меток. `Tonemap` — слот всей цепочки
 /// постэффектов (bloom → тональная компрессия → FXAA), см. [`GpuTimer::post_writes`].
-pub(crate) const TIMED_PASSES: [PassKind; 4] = [
+pub(crate) const TIMED_PASSES: [PassKind; 5] = [
     PassKind::Shadow,
     PassKind::Scene,
     PassKind::Tonemap,
     PassKind::Ui,
+    PassKind::Contour,
 ];
 // Проходов единицы — усечение usize → u32 невозможно
 #[allow(clippy::cast_possible_truncation)]

@@ -140,6 +140,8 @@ pub struct RenderStats {
     /// Постэффекты целиком (bloom, тональная компрессия, FXAA).
     pub gpu_post_time: Option<Duration>,
     pub gpu_ui_time: Option<Duration>,
+    /// Экранный контур (ИГ-03); вывернутая оболочка входит во время сцены.
+    pub gpu_contour_time: Option<Duration>,
     /// Ресурсов в видеопамяти.
     pub gpu_meshes: u64,
     pub gpu_textures: u64,
@@ -597,6 +599,7 @@ fn update_stats(frontend: NonSend<RenderFrontend>, mut stats: ResMut<RenderStats
     stats.gpu_scene_time = micros(s.gpu_scene_us.load(Ordering::Relaxed));
     stats.gpu_post_time = micros(s.gpu_post_us.load(Ordering::Relaxed));
     stats.gpu_ui_time = micros(s.gpu_ui_us.load(Ordering::Relaxed));
+    stats.gpu_contour_time = micros(s.gpu_contour_us.load(Ordering::Relaxed));
     stats.culled = s.culled.load(Ordering::Relaxed);
     stats.skin_compute = s.skin_compute.load(Ordering::Relaxed);
     stats.gpu_meshes = s.gpu_meshes.load(Ordering::Relaxed);

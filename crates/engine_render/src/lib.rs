@@ -12,6 +12,7 @@
 mod caps;
 mod color;
 mod command;
+mod contour;
 mod debug_draw;
 mod decals;
 mod events;
@@ -67,7 +68,8 @@ pub use shadows::{
 pub use shots::{ImageDiff, add_shot_from_camera, diff_images, load_png, request_shot, shots};
 pub use skin::{RENDER_SKIN_BUDGET_MB, RENDER_SKIN_COMPUTE};
 pub use style::{
-    RENDER_STYLE, RimStyle, SpecularStyle, StylePack, StyleShading, SurfaceStyle, ramp_image,
+    ContourStyle, Outline, OutlineStyle, RENDER_STYLE, RimStyle, SpecularStyle, StylePack,
+    StyleShading, SurfaceStyle, ramp_image,
 };
 pub use ui::{DEBUG_UI, Ui};
 pub use upload::RENDER_UPLOAD_BUDGET_MB;

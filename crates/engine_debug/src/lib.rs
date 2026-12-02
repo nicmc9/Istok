@@ -168,6 +168,10 @@ fn stats_window(
                         )
                     },
                 );
+                // Экранный контур (ИГ-03) — только когда проход есть; оболочка входит в сцену
+                if render.gpu_contour_time.is_some() {
+                    row("GPU контур", gpu(render.gpu_contour_time));
+                }
                 row("Путь", render.gpu_tier.label().to_owned());
                 row(
                     "Видеопамять",

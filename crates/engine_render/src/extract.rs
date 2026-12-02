@@ -292,8 +292,8 @@ type DrawnObject = (
 #[allow(clippy::too_many_arguments)] // система ECS: параметры — это запрашиваемые данные
 pub(crate) fn extract_frame(
     clear_color: Res<ClearColor>,
-    time: Res<Time>,
-    fixed: Res<FixedTime>,
+    // Параметров системы — не больше 16: часы одним кортежем
+    (time, fixed): (Res<Time>, Res<FixedTime>),
     ambient: Res<AmbientLight>,
     meshes: Res<Assets<Mesh>>,
     cameras: Query<(Entity, &Camera, &GlobalTransform)>,
@@ -304,6 +304,8 @@ pub(crate) fn extract_frame(
     globals: Query<&GlobalTransform>,
     trees: Query<(Ref<TransformTreeChanged>, Ref<GlobalTransform>)>,
     visibility: Query<(&Visibility, Option<&ChildOf>)>,
+    // Контур (ИГ-03): компонент и масштаб окна для перевода точек в пиксели
+    (outlines, window): (crate::style::OutlineTree, Res<engine_core::Window>),
     mut frontend: NonSendMut<RenderFrontend>,
     mut debug: ResMut<crate::DebugDraw>,
     // [Rust] `Local` — состояние, принадлежащее этой системе (как static-переменная внутри
@@ -382,6 +384,8 @@ pub(crate) fn extract_frame(
             let history = state.morphs.entry(entity).or_default();
             push_morphs(snapshot, history, stepped, &w.0)
         });
+        let outline =
+            crate::style::find_outline(entity, &outlines, crate::style::pixels_per_point(&window));
         for (index, primitive) in mesh.primitives.iter().enumerate() {
             snapshot.draws.push(DrawItem {
                 mesh: mesh3d.mesh.id(),
@@ -394,6 +398,7 @@ pub(crate) fn extract_frame(
                 curr,
                 skin,
                 morph: morph.filter(|_| !primitive.morph_targets.is_empty()),
+                outline,
             });
         }
     }

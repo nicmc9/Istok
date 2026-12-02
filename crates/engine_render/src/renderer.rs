@@ -31,6 +31,8 @@ pub(crate) struct SharedStats {
     pub gpu_scene_us: AtomicU64,
     pub gpu_post_us: AtomicU64,
     pub gpu_ui_us: AtomicU64,
+    /// Экранный контур (ИГ-03).
+    pub gpu_contour_us: AtomicU64,
     pub culled: AtomicU64,
     /// Скелетных примитивов на compute-скиннинге.
     pub skin_compute: AtomicU64,
@@ -611,7 +613,10 @@ impl Renderer {
             .store(u64::from(draw.skin_compute), Ordering::Relaxed);
         self.stats.frames_rendered.fetch_add(1, Ordering::Relaxed);
         if let Some(timer) = &self.timer {
-            let [shadow, scene, post, ui] = timer.results;
+            let [shadow, scene, post, ui, contour] = timer.results;
+            self.stats
+                .gpu_contour_us
+                .store(contour.unwrap_or(u64::MAX), Ordering::Relaxed);
             self.stats
                 .gpu_shadow_us
                 .store(shadow.unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -1056,7 +1061,10 @@ fn execute_graph(
     let target = graph.import("target");
     // Декаль читает глубину как текстуру. Без декалей вложение только для теста глубины:
     // лишняя возможность чтения заставляет мобильный GPU сбросить тайловую память.
-    let depth_usage = if frame.snapshot.decals.items.is_empty() {
+    // Экранный контур (ИГ-03) тоже читает глубину — только с HDR, где есть его проход
+    let contour = frame.snapshot.style.contour.is_some()
+        && post.as_ref().is_some_and(|p| p.contour.is_some());
+    let depth_usage = if frame.snapshot.decals.items.is_empty() && !contour {
         wgpu::TextureUsages::RENDER_ATTACHMENT
     } else {
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
@@ -1149,6 +1157,17 @@ fn execute_graph(
         decals.prepare(&gpu.device, &gpu.queue, frame.snapshot, size, frame.alpha);
         if decals.has() {
             graph.add_pass(PassKind::Decals, &[depth], &[hdr.unwrap_or(target)]);
+        }
+    }
+    // Контур — после декалей (линия поверх них), до частиц (дым не обводится)
+    if let (true, Some(hdr), Some(contour)) = (
+        contour,
+        hdr,
+        post.as_deref_mut().and_then(|p| p.contour.as_mut()),
+    ) {
+        contour.prepare(&gpu.queue, frame.snapshot, size, frame.alpha);
+        if contour.has() {
+            graph.add_pass(PassKind::Contour, &[depth], &[hdr]);
         }
     }
     if let Some(particles) = particles.as_deref_mut() {
@@ -1264,6 +1283,7 @@ fn execute_graph(
             }
             PassKind::Scene => {
                 let keep_depth = world_text
+                    || contour
                     || !frame.snapshot.particles.items.is_empty()
                     || !frame.snapshot.decals.items.is_empty();
                 let target = crate::scene::FrameTarget {
@@ -1391,6 +1411,19 @@ fn execute_graph(
                         timestamps: stamps,
                     },
                 );
+            }
+            PassKind::Contour => {
+                if let (Some(contour), Some(color)) =
+                    (post.as_deref().and_then(|p| p.contour.as_ref()), view(hdr))
+                {
+                    contour.render(
+                        &gpu.device,
+                        encoder,
+                        color,
+                        &transients[&depth],
+                        frame.timer.and_then(|t| t.writes(PassKind::Contour)),
+                    );
+                }
             }
             PassKind::Decals => {
                 if let Some(decals) = decals.as_deref_mut() {

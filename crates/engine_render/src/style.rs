@@ -13,6 +13,8 @@
 //!     rim: (strength: 0.6, width: 0.3, color: (1.0, 0.95, 0.88)),
 //!     specular: (strength: 0.5, threshold: 0.985),
 //!     tonemap: Soft,
+//!     outline: (width: 2.0, color: (0.03, 0.02, 0.02)),     // оболочка у полос (ИГ-03)
+//!     contour: (width: 1.0, opacity: 0.85),                  // экранный контур по глубине
 //! )
 //! ```
 //!
@@ -90,6 +92,85 @@ impl Default for SpecularStyle {
     }
 }
 
+/// Контур пакета (ИГ-03): вывернутая оболочка у всего, что нарисовано полосами.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OutlineStyle {
+    /// Толщина, точки экрана; 0 — без контура.
+    pub width: f32,
+    /// Линейный цвет.
+    pub color: [f32; 3],
+}
+
+impl Default for OutlineStyle {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            color: [0.02, 0.02, 0.03],
+        }
+    }
+}
+
+/// Экранный контур пакета (ИГ-03): линии по глубине кадра, отдельный проход.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ContourStyle {
+    /// Толщина, точки экрана; 0 — без прохода.
+    pub width: f32,
+    /// Линейный цвет.
+    pub color: [f32; 3],
+    /// Непрозрачность линии.
+    pub opacity: f32,
+    /// Силуэт: сосед дальше хотя бы на эту долю глубины.
+    pub depth_threshold: f32,
+    /// Излом: относительная вторая разность глубины. Меньше — больше линий на сгибах.
+    pub crease_threshold: f32,
+}
+
+impl Default for ContourStyle {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            color: [0.02, 0.02, 0.03],
+            opacity: 1.0,
+            depth_threshold: 0.04,
+            crease_threshold: 0.02,
+        }
+    }
+}
+
+/// Экранный контур кадра: всё уже в пикселях и линейных цветах.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ContourFrame {
+    /// rgb — цвет, a — непрозрачность.
+    pub color: [f32; 4],
+    pub width: f32,
+    pub depth_threshold: f32,
+    pub crease_threshold: f32,
+}
+
+/// Контур модели (ИГ-03): вывернутая оболочка — те же вершины и скиннинг, выдавленные по
+/// нормали на `width` точек экрана, рисуются тыльными гранями своим цветом. Ставится на
+/// сущность меша или любого предка (корень модели — и вся модель с контуром). Важнее контура
+/// из пакета стиля; `width: 0` — без контура даже в стиле с контуром.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Component, Default)]
+pub struct Outline {
+    /// Толщина, точки экрана.
+    pub width: f32,
+    /// sRGB.
+    pub color: [f32; 4],
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self {
+            width: 1.5,
+            color: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
 /// Пакет стиля: файл данных `*.style.ron`.
 #[derive(Debug, Clone, PartialEq, Deserialize, TypePath)]
 #[serde(default)]
@@ -106,6 +187,10 @@ pub struct StylePack {
     pub rim: RimStyle,
     pub specular: SpecularStyle,
     pub tonemap: Tonemap,
+    /// Контур по умолчанию у всего, что нарисовано полосами.
+    pub outline: OutlineStyle,
+    /// Экранный контур по глубине.
+    pub contour: ContourStyle,
 }
 
 impl Default for StylePack {
@@ -119,6 +204,8 @@ impl Default for StylePack {
             rim: RimStyle::default(),
             specular: SpecularStyle::default(),
             tonemap: Tonemap::Aces,
+            outline: OutlineStyle::default(),
+            contour: ContourStyle::default(),
         }
     }
 }
@@ -139,6 +226,10 @@ pub(crate) struct StyleFrame {
     /// x — сила ободка, y — ширина, z — сила блика, w — порог блика.
     pub params: [f32; 4],
     pub tonemap: Tonemap,
+    /// Контур по умолчанию для полос: rgb — линейный цвет, w — толщина в пикселях (0 — нет).
+    pub outline: [f32; 4],
+    /// Экранный контур; `None` — прохода нет.
+    pub contour: Option<ContourFrame>,
 }
 
 impl Default for StyleFrame {
@@ -149,6 +240,8 @@ impl Default for StyleFrame {
             rim_color: [0.0; 4],
             params: [0.0; 4],
             tonemap: Tonemap::Aces,
+            outline: [0.0; 4],
+            contour: None,
         }
     }
 }
@@ -169,6 +262,7 @@ pub(crate) fn extract_style(
     packs: Option<Res<Assets<StylePack>>>,
     server: Option<Res<AssetServer>>,
     images: Option<ResMut<Assets<Image>>>,
+    window: Res<engine_core::Window>,
     mut cache: ResMut<StyleCache>,
     mut frontend: NonSendMut<RenderFrontend>,
 ) {
@@ -192,7 +286,13 @@ pub(crate) fn extract_style(
         cache.cvar.as_ref().map(|(_, h)| h.clone())
     });
     let frame = match handle.as_ref().and_then(|h| packs.get_loaded(h)) {
-        Some(pack) => style_frame(pack, &server, &mut images, &mut cache),
+        Some(pack) => style_frame(
+            pack,
+            &server,
+            &mut images,
+            &mut cache,
+            pixels_per_point(&window),
+        ),
         None => StyleFrame::default(),
     };
     frontend.snapshots.write().style = frame;
@@ -203,6 +303,7 @@ fn style_frame(
     server: &AssetServer,
     images: &mut Assets<Image>,
     cache: &mut StyleCache,
+    pixels_per_point: f32,
 ) -> StyleFrame {
     let toon = pack.shading == StyleShading::Toon;
     let ramp = toon.then(|| {
@@ -233,6 +334,82 @@ fn style_frame(
             pack.specular.threshold.clamp(0.0, 0.999),
         ],
         tonemap: pack.tonemap,
+        outline: pack_outline(pack, pixels_per_point),
+        contour: pack_contour(pack, pixels_per_point),
+    }
+}
+
+/// Контур пакета для полос: rgb — цвет, w — пиксели. У PBR контура по умолчанию нет.
+fn pack_outline(pack: &StylePack, pixels_per_point: f32) -> [f32; 4] {
+    if pack.shading != StyleShading::Toon {
+        return [0.0; 4];
+    }
+    let o = pack.outline;
+    [
+        o.color[0],
+        o.color[1],
+        o.color[2],
+        o.width.max(0.0) * pixels_per_point,
+    ]
+}
+
+/// Экранный контур пакета; `None` — толщина 0, прохода нет. Тоньше пикселя не бывает.
+fn pack_contour(pack: &StylePack, pixels_per_point: f32) -> Option<ContourFrame> {
+    let c = pack.contour;
+    (c.width > 0.0).then(|| ContourFrame {
+        color: [
+            c.color[0],
+            c.color[1],
+            c.color[2],
+            c.opacity.clamp(0.0, 1.0),
+        ],
+        width: (c.width * pixels_per_point).max(1.0),
+        depth_threshold: c.depth_threshold.max(1e-4),
+        crease_threshold: c.crease_threshold.max(1e-4),
+    })
+}
+
+/// Пикселей в точке экрана. Окна ещё нет (тест без раннера) — 1.
+pub(crate) fn pixels_per_point(window: &engine_core::Window) -> f32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let scale = window.scale_factor as f32;
+    if scale > 0.0 { scale } else { 1.0 }
+}
+
+/// Контур сущности (ИГ-03): её `Outline` или ближайшего предка. rgb — линейный цвет, w —
+/// толщина в пикселях; `None` — контура не задано (решает пакет стиля).
+/// Иерархия для поиска контура: свой `Outline` и родитель.
+pub(crate) type OutlineTree<'w, 's> =
+    Query<'w, 's, (Option<&'static Outline>, Option<&'static ChildOf>)>;
+
+pub(crate) fn find_outline(
+    entity: Entity,
+    tree: &OutlineTree,
+    pixels_per_point: f32,
+) -> Option<[f32; 4]> {
+    let mut current = Some(entity);
+    // Глубина иерархии модели — единицы; предел — защита от цикла
+    for _ in 0..64 {
+        let (outline, parent) = tree.get(current?).ok()?;
+        if let Some(outline) = outline {
+            let c = outline.color;
+            return Some([
+                srgb_to_linear(c[0]),
+                srgb_to_linear(c[1]),
+                srgb_to_linear(c[2]),
+                outline.width.max(0.0) * pixels_per_point,
+            ]);
+        }
+        current = parent.map(ChildOf::parent);
+    }
+    None
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -318,5 +495,68 @@ mod tests {
         assert_eq!(pack.bands, 4);
         assert!((pack.rim.width - 0.3).abs() < 1e-6, "поле по умолчанию");
         assert_eq!(pack.tonemap, Tonemap::Soft);
+    }
+
+    /// ИГ-03: контур и экранный контур пакета — в пикселях; контур — только у полос.
+    #[test]
+    fn pack_outline_and_contour_in_pixels() {
+        let pack: StylePack = engine_assets::formats::parse_data(
+            "(shading: Toon, outline: (width: 2.0), contour: (width: 0.5, opacity: 2.0))"
+                .as_bytes(),
+            false,
+        )
+        .unwrap();
+        let outline = pack_outline(&pack, 2.0);
+        assert!((outline[3] - 4.0).abs() < 1e-6, "{outline:?}");
+        let contour = pack_contour(&pack, 2.0).expect("контур задан");
+        assert!((contour.width - 1.0).abs() < 1e-6, "не тоньше пикселя");
+        assert!((contour.color[3] - 1.0).abs() < 1e-6, "непрозрачность ≤ 1");
+
+        let pbr = StylePack {
+            shading: StyleShading::Pbr,
+            ..pack
+        };
+        assert!(
+            pack_outline(&pbr, 2.0)[3] <= 0.0,
+            "PBR без контура по умолчанию"
+        );
+        assert!(pack_contour(&StylePack::default(), 1.0).is_none());
+    }
+
+    /// Контур берётся с ближайшего предка; `width: 0` у потомка гасит контур предка.
+    #[test]
+    fn outline_comes_from_nearest_ancestor() {
+        use engine_ecs::prelude::bevy_ecs::system::{In, RunSystemOnce};
+        let mut world = World::new();
+        let root = world
+            .spawn(Outline {
+                width: 1.0,
+                color: [1.0, 1.0, 1.0, 1.0],
+            })
+            .id();
+        let child = world.spawn(ChildOf(root)).id();
+        let leaf = world.spawn(ChildOf(child)).id();
+        let off = world
+            .spawn((
+                ChildOf(root),
+                Outline {
+                    width: 0.0,
+                    ..Default::default()
+                },
+            ))
+            .id();
+        let lone = world.spawn_empty().id();
+        let mut run = |entity: Entity| {
+            world
+                .run_system_once_with(
+                    |In(entity): In<Entity>, tree: OutlineTree| find_outline(entity, &tree, 2.0),
+                    entity,
+                )
+                .unwrap()
+        };
+        let found = run(leaf).expect("от корня");
+        assert!((found[3] - 2.0).abs() < 1e-6 && (found[0] - 1.0).abs() < 1e-6);
+        assert_eq!(run(off).map(|o| o[3]), Some(0.0));
+        assert_eq!(run(lone), None);
     }
 }

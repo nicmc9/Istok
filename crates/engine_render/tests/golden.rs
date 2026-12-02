@@ -273,6 +273,68 @@ fn golden_helmet_toon() {
     compare("helmet_toon", &toon);
 }
 
+/// ИГ-03: контур — вывернутая оболочка (компонент на корне модели, PBR) и экранный контур
+/// по глубине из пакета стиля. Свой эталон; оба заметно меняют кадр.
+#[test]
+fn golden_helmet_outline() {
+    let Some(mut app) = scene_app("models/khronos/DamagedHelmet/DamagedHelmet.glb") else {
+        return;
+    };
+    let plain = screenshot(&mut app);
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<engine_ecs::prelude::Entity, engine_ecs::prelude::With<SceneRoot>>()
+        .single(world)
+        .unwrap();
+    world.entity_mut(root).insert(engine_render::Outline {
+        width: 3.0,
+        color: [0.9, 0.2, 0.1, 1.0],
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let hull = screenshot(&mut app);
+    let added = engine_render::diff_images(&plain, &hull, 8)
+        .unwrap()
+        .share();
+    assert!(
+        added > 0.005,
+        "оболочка почти не видна: {:.2}%",
+        added * 100.0
+    );
+
+    let pack = engine_render::StylePack {
+        contour: engine_render::ContourStyle {
+            width: 1.0,
+            color: [0.0, 0.0, 0.0],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let world = app.world_mut();
+    let handle = world
+        .resource_mut::<engine_assets::Assets<engine_render::StylePack>>()
+        .add(pack);
+    let camera = world
+        .query_filtered::<engine_ecs::prelude::Entity, engine_ecs::prelude::With<Camera>>()
+        .single(world)
+        .unwrap();
+    world
+        .entity_mut(camera)
+        .insert(engine_render::SurfaceStyle(handle));
+    for _ in 0..3 {
+        app.update();
+    }
+    let both = screenshot(&mut app);
+    let contour = engine_render::diff_images(&hull, &both, 8).unwrap().share();
+    assert!(
+        contour > 0.003,
+        "экранный контур почти не виден: {:.2}%",
+        contour * 100.0
+    );
+    compare("helmet_outline", &both);
+}
+
 #[test]
 fn golden_box_textured() {
     if let Some(shot) = render_scene("models/khronos/BoxTextured/BoxTextured.glb") {
@@ -307,11 +369,11 @@ fn assert_batched(model: &str) {
 /// Две лисы: compute и вершинный шейдер дают одну картинку, оба пути склеивают вызов.
 #[test]
 fn fox_compute_matches_vertex_skinning() {
-    let _reset = ResetSkinCompute;
-    let Some((on, on_shot)) = render_fox(true) else {
+    let _reset = ResetSkinCompute::lock();
+    let Some((on, on_shot)) = render_fox(true, None) else {
         return;
     };
-    let Some((off, off_shot)) = render_fox(false) else {
+    let Some((off, off_shot)) = render_fox(false, None) else {
         return;
     };
     assert!(
@@ -349,7 +411,21 @@ fn fox_compute_matches_vertex_skinning() {
     }
 }
 
-struct ResetSkinCompute;
+/// `render.skin_compute` — глобальная CVar: тесты, которые её выключают, идут по одному,
+/// и тест морфов (ему нужен compute) ждёт их.
+static SKIN_COMPUTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ResetSkinCompute(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl ResetSkinCompute {
+    fn lock() -> Self {
+        Self(
+            SKIN_COMPUTE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
 
 impl Drop for ResetSkinCompute {
     fn drop(&mut self) {
@@ -378,7 +454,48 @@ fn difference_share(left: &engine_render::Screenshot, right: &engine_render::Scr
     }
 }
 
-fn render_fox(compute: bool) -> Option<(engine_render::RenderStats, engine_render::Screenshot)> {
+/// ИГ-03: контур скелета одинаков в обоих путях скиннинга и заметен. `Outline` — на корне
+/// сцены, мешей он достаёт через предков.
+#[test]
+fn fox_outline_compute_matches_vertex_skinning() {
+    let _reset = ResetSkinCompute::lock();
+    let outline = engine_render::Outline {
+        width: 3.0,
+        color: [1.0, 0.1, 0.1, 1.0],
+    };
+    let Some((_, plain)) = render_fox(true, None) else {
+        return;
+    };
+    let Some((on, on_shot)) = render_fox(true, Some(outline)) else {
+        return;
+    };
+    let Some((_, off_shot)) = render_fox(false, Some(outline)) else {
+        return;
+    };
+    // Обводка — отдельный вызов на склеенную группу
+    assert!(on.draw_calls >= 2, "вызовов {}", on.draw_calls);
+    let added = difference_share(&plain, &on_shot);
+    assert!(
+        added > 0.002,
+        "контур почти не виден: {:.3}% пикселей",
+        added * 100.0
+    );
+    let share = difference_share(&on_shot, &off_shot);
+    if share > 0.005 {
+        let dir = env!("CARGO_TARGET_TMPDIR");
+        let _ = engine_render::save_png(&on_shot, &format!("{dir}/fox-outline-compute.png"));
+        let _ = engine_render::save_png(&off_shot, &format!("{dir}/fox-outline-vertex.png"));
+        panic!(
+            "контур лисы: compute и вершинный шейдер отличаются на {:.2}%. Кадры: {dir}/fox-outline-*.png",
+            share * 100.0
+        );
+    }
+}
+
+fn render_fox(
+    compute: bool,
+    outline: Option<engine_render::Outline>,
+) -> Option<(engine_render::RenderStats, engine_render::Screenshot)> {
     let mut app = App::new();
     {
         let mut cvars = app.world_mut().resource_mut::<CVars>();
@@ -406,11 +523,19 @@ fn render_fox(compute: bool) -> Option<(engine_render::RenderStats, engine_rende
         .resource::<AssetServer>()
         .load::<Gltf>("models/khronos/Fox/Fox.glb");
     let world = app.world_mut();
-    world.spawn((
-        SceneRoot(handle.clone()),
-        Transform::from_xyz(-40.0, 0.0, 0.0),
-    ));
-    world.spawn((SceneRoot(handle), Transform::from_xyz(40.0, 0.0, 0.0)));
+    let left = world
+        .spawn((
+            SceneRoot(handle.clone()),
+            Transform::from_xyz(-40.0, 0.0, 0.0),
+        ))
+        .id();
+    let right = world
+        .spawn((SceneRoot(handle), Transform::from_xyz(40.0, 0.0, 0.0)))
+        .id();
+    if let Some(outline) = outline {
+        world.entity_mut(left).insert(outline);
+        world.entity_mut(right).insert(outline);
+    }
     world.spawn((
         Camera::default(),
         Transform::from_xyz(0.0, 60.0, 220.0).looking_at(Vec3::new(0.0, 40.0, 0.0), Vec3::Y),
@@ -508,6 +633,9 @@ fn render_copies(model: &str) -> Option<engine_render::RenderStats> {
 /// АН-15: формы морфов меняют картинку. Куб из glTF без скелета — его формы считает compute.
 #[test]
 fn morph_targets_change_the_cube() {
+    let _compute = SKIN_COMPUTE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(mut app) = scene_app("models/khronos/AnimatedMorphCube/AnimatedMorphCube.glb") else {
         return;
     };

@@ -33,6 +33,8 @@ struct Frame {
     style: vec4<f32>,
     // rgb — цвет ободка
     rim_color: vec4<f32>,
+    // xy — размер цели кадра в пикселях (контур, ИГ-03)
+    screen: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

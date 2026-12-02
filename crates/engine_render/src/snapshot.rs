@@ -106,6 +106,9 @@ pub(crate) struct DrawItem {
     pub skin: Option<u32>,
     /// Примитив с морфами: начало и число весов в `FrameSnapshot::morphs`.
     pub morph: Option<(u32, u32)>,
+    /// Контур (ИГ-03) с сущности или предка: rgb — линейный цвет, w — толщина в пикселях.
+    /// `None` — не задан, решает стиль кадра.
+    pub outline: Option<[f32; 4]>,
 }
 
 impl FrameSnapshot {

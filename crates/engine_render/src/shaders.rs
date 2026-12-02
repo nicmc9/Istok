@@ -18,6 +18,8 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("shaders/pbr.wgsl", include_str!("shaders/pbr.wgsl")),
     ("shaders/surface.wgsl", include_str!("shaders/surface.wgsl")),
     ("shaders/toon.wgsl", include_str!("shaders/toon.wgsl")),
+    ("shaders/outline.wgsl", include_str!("shaders/outline.wgsl")),
+    ("shaders/contour.wgsl", include_str!("shaders/contour.wgsl")),
     ("shaders/shadow.wgsl", include_str!("shaders/shadow.wgsl")),
     ("shaders/debug.wgsl", include_str!("shaders/debug.wgsl")),
     ("shaders/text.wgsl", include_str!("shaders/text.wgsl")),
@@ -108,7 +110,7 @@ mod tests {
         }
     }
 
-    /// ИГ-02: все варианты шейдеров поверхности собираются — и те, что на этой машине не
+    /// ИГ-02, ИГ-03: все варианты шейдеров поверхности и контура собираются — и те, что на этой машине не
     /// нужны (без HDR — старые GPU и GLES, кости в uniform — без storage в вершинах).
     #[test]
     fn surface_shader_permutations_compile() {
@@ -117,7 +119,11 @@ mod tests {
             return;
         };
         let sources = embedded_sources();
-        for name in ["shaders/pbr.wgsl", "shaders/toon.wgsl"] {
+        for name in [
+            "shaders/pbr.wgsl",
+            "shaders/toon.wgsl",
+            "shaders/outline.wgsl",
+        ] {
             for hdr in [false, true] {
                 for skin in [None, Some("JOINT_STORAGE"), Some("PRESKINNED")] {
                     let mut defines = Vec::new();

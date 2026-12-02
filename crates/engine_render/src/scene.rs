@@ -60,6 +60,8 @@ struct FrameUniform {
     style: [f32; 4],
     /// rgb — цвет ободка.
     rim_color: [f32; 4],
+    /// xy — размер цели кадра в пикселях: толщина контура задана в них (ИГ-03).
+    screen: [f32; 4],
 }
 
 #[repr(C)]
@@ -72,21 +74,24 @@ struct MaterialUniform {
 
 /// Один экземпляр меша. Раскладка совпадает с атрибутами шейдера:
 /// модель (0), нормали (64), кости (128): `x` — индекс матрицы, `y` — начало
-/// уже посчитанных вершин, если этот экземпляр прошёл через compute.
+/// уже посчитанных вершин, если этот экземпляр прошёл через compute; контур (144).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct InstanceData {
     model: [[f32; 4]; 4],
     normal_matrix: [[f32; 4]; 4],
     joint_offset: [u32; 4],
+    /// rgb — линейный цвет контура, w — толщина в пикселях (ИГ-03).
+    outline: [f32; 4],
 }
 
 impl InstanceData {
-    fn from_model(model: Mat4, joint_offset: u32) -> Self {
+    fn from_model(model: Mat4, joint_offset: u32, outline: [f32; 4]) -> Self {
         Self {
             model: model.to_cols_array_2d(),
             normal_matrix: model.inverse().transpose().to_cols_array_2d(),
             joint_offset: [joint_offset, 0, 0, 0],
+            outline,
         }
     }
 }
@@ -114,6 +119,21 @@ const PBR_SKINNED_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
     11 => Float32x4,
     12 => Float32x4,
     13 => Uint32x4
+];
+
+/// Контур (ИГ-03): всё вместе с костями и цветом-толщиной на байте 144. Шейдер оболочки без
+/// скелета кости не читает — лишний атрибут раскладке не мешает.
+const OUTLINE_ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+    5 => Float32x4,
+    6 => Float32x4,
+    7 => Float32x4,
+    8 => Float32x4,
+    9 => Float32x4,
+    10 => Float32x4,
+    11 => Float32x4,
+    12 => Float32x4,
+    13 => Uint32x4,
+    14 => Float32x4
 ];
 
 /// Тени: только модель. Нормали в шейдере теней нет.
@@ -237,6 +257,15 @@ struct PipelineKind {
     toon: bool,
 }
 
+/// Вариант пайплайна контура (ИГ-03): откуда вершина берёт позу.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum OutlineKind {
+    Static,
+    Skinned,
+    /// Поза уже посчитана compute.
+    Preskinned,
+}
+
 /// Рампа стиля «полосы» (ИГ-02) в группе кадра: своя по умолчанию и какая картинка сейчас.
 struct RampState {
     default: wgpu::TextureView,
@@ -282,6 +311,8 @@ struct DrawEntry {
     bounds: Aabb,
     /// Прошёл отсечение по фрустуму камеры.
     in_view: bool,
+    /// Контур (ИГ-03): rgb — линейный цвет, w — толщина в пикселях; 0 — без контура.
+    outline: [f32; 4],
 }
 
 /// Ключ склейки: один вызов на одинаковые меш, примитив, материал и пайплайн.
@@ -302,6 +333,8 @@ struct DrawBatch {
     count: u32,
     /// Вершины уже посчитаны compute, вершинный шейдер их только читает.
     preskinned: bool,
+    /// Хоть у одного экземпляра есть контур: после поверхности — проход оболочки (ИГ-03).
+    outline: bool,
 }
 
 /// Один вызов, у которого поза уже лежит в storage.
@@ -350,6 +383,7 @@ pub(crate) struct SceneRenderer {
     /// Начало скелета в снимке → индекс матрицы (storage) или номер слота (uniform).
     joint_slots: HashMap<u32, u32>,
     pipelines: HashMap<PipelineKind, wgpu::RenderPipeline>,
+    outline_pipelines: HashMap<OutlineKind, wgpu::RenderPipeline>,
     frame_buffer: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     ramp: RampState,
@@ -557,7 +591,7 @@ impl SceneRenderer {
         let sampler = material_sampler(device);
         let [white_srgb, white_linear, flat_normal] = fallback_textures(device, queue);
 
-        let (pipelines, line_pipeline, shadows, skin) = assemble_pipelines(
+        let (pipelines, outline_pipelines, line_pipeline, shadows, skin) = assemble_pipelines(
             device,
             sources,
             ShaderSetup {
@@ -582,6 +616,7 @@ impl SceneRenderer {
             joint_data: Vec::new(),
             joint_slots: HashMap::new(),
             pipelines,
+            outline_pipelines,
             frame_buffer,
             frame_bind_group,
             ramp,
@@ -644,6 +679,7 @@ impl SceneRenderer {
             sources,
         )?;
         self.pipelines = built.pbr;
+        self.outline_pipelines = built.outline;
         self.line_pipeline = built.lines;
         self.shadows.pipelines = built.shadows;
         self.shadows.preskin = built.shadow_preskin;
@@ -849,7 +885,10 @@ impl SceneRenderer {
             self.ramp.dirty = false;
             self.rebuild_frame_group(device);
         }
-        let frame = self.frame_uniform(snapshot, &view_proj, &camera);
+        let mut frame = self.frame_uniform(snapshot, &view_proj, &camera);
+        #[allow(clippy::cast_precision_loss)]
+        let screen = [size.0 as f32, size.1.max(1) as f32, 0.0, 0.0];
+        frame.screen = screen;
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         self.prepare_materials(device, snapshot);
         self.upload_lines(device, queue, snapshot);
@@ -1072,6 +1111,12 @@ impl SceneRenderer {
                 .filter(|_| skin.is_some() && morphs)
                 .map(|(start, count)| self.morph_slot(snapshot, start, count, alpha));
             let distance = (world_bounds.center() - camera_position).length_squared();
+            // Контур: с сущности, иначе из стиля — у нарисованного полосами (ИГ-03)
+            let outline = draw.outline.unwrap_or(if kind.toon {
+                snapshot.style.outline
+            } else {
+                [0.0; 4]
+            });
             self.entries.push(DrawEntry {
                 index,
                 kind,
@@ -1083,6 +1128,7 @@ impl SceneRenderer {
                 model,
                 bounds: world_bounds,
                 in_view,
+                outline,
             });
         }
     }
@@ -1225,19 +1271,26 @@ impl SceneRenderer {
                 let first = u32::try_from(self.instance_data.len()).unwrap_or(u32::MAX);
                 let entry = u32::try_from(indices[range.start]).unwrap_or(0);
                 let count = u32::try_from(range.len()).unwrap_or(0);
+                let mut outline = false;
                 for &index in &indices[range] {
-                    let model = self.entries[index].model;
-                    let joint = self.entries[index].joint_slot.unwrap_or(0);
+                    let e = &self.entries[index];
+                    let (model, joint) = (e.model, e.joint_slot.unwrap_or(0));
+                    // Прозрачному оболочка не нужна: она видна бы сквозь него
+                    let thickness = if e.kind.blend { 0.0 } else { e.outline[3] };
+                    let mut color_width = e.outline;
+                    color_width[3] = thickness;
+                    outline |= thickness > 0.0;
                     let slot = u32::try_from(self.instance_data.len()).unwrap_or(u32::MAX);
                     self.skin.entry_slots[index].push(slot);
                     self.instance_data
-                        .push(InstanceData::from_model(model, joint));
+                        .push(InstanceData::from_model(model, joint, color_width));
                 }
                 DrawBatch {
                     entry,
                     first,
                     count,
                     preskinned: false,
+                    outline,
                 }
             })
             .collect()
@@ -1630,6 +1683,7 @@ impl SceneRenderer {
             local_shadows,
             style: snapshot.style.params,
             rim_color: snapshot.style.rim_color,
+            screen: [1.0, 1.0, 0.0, 0.0],
         }
     }
 
@@ -1736,9 +1790,24 @@ impl SceneRenderer {
                 let end = batch.first.saturating_add(batch.count);
                 pass.draw_indexed(0..primitive.index_count, 0, batch.first..end);
             }
+            // Контур (ИГ-03): те же буферы и привязки, другой пайплайн — оболочка
+            let outline_kind = match (batch.preskinned, entry.kind.skinned) {
+                (true, _) => OutlineKind::Preskinned,
+                (false, true) => OutlineKind::Skinned,
+                (false, false) => OutlineKind::Static,
+            };
+            let outline = (batch.outline && !shadow)
+                .then(|| self.outline_pipelines.get(&outline_kind))
+                .flatten();
+            if let Some(pipeline) = outline {
+                pass.set_pipeline(pipeline);
+                scene_pipeline = None;
+                let end = batch.first.saturating_add(batch.count);
+                pass.draw_indexed(0..primitive.index_count, 0, batch.first..end);
+            }
             if let Some(stats) = stats.as_mut() {
                 stats.drawn += batch.count;
-                stats.draw_calls += 1;
+                stats.draw_calls += 1 + u32::from(outline.is_some());
             }
         }
     }
@@ -2424,6 +2493,7 @@ fn gpu_texture(texture: wgpu::Texture, image: &Image) -> GpuTexture {
 
 struct BuiltPipelines {
     pbr: HashMap<PipelineKind, wgpu::RenderPipeline>,
+    outline: HashMap<OutlineKind, wgpu::RenderPipeline>,
     lines: [wgpu::RenderPipeline; 2],
     shadows: HashMap<(bool, bool), wgpu::RenderPipeline>,
     preskin: HashMap<(bool, bool, bool), wgpu::RenderPipeline>,
@@ -2455,6 +2525,7 @@ fn build_pipelines(
     };
     let pbr = crate::shaders::compile(device, sources, "shaders/pbr.wgsl", &pbr_defines)?;
     let toon = crate::shaders::compile(device, sources, "shaders/toon.wgsl", &pbr_defines)?;
+    let outline = crate::shaders::compile(device, sources, "shaders/outline.wgsl", &pbr_defines)?;
     let debug = crate::shaders::compile(device, sources, "shaders/debug.wgsl", &pbr_defines)?;
     let shadow = crate::shaders::compile(device, sources, "shaders/shadow.wgsl", shadow_defines)?;
     let (preskin_module, shadow_preskin_module) = if read.is_some() {
@@ -2464,9 +2535,10 @@ fn build_pipelines(
         }
         let module = crate::shaders::compile(device, sources, "shaders/pbr.wgsl", &defines)?;
         let toon = crate::shaders::compile(device, sources, "shaders/toon.wgsl", &defines)?;
+        let outline = crate::shaders::compile(device, sources, "shaders/outline.wgsl", &defines)?;
         let shadow =
             crate::shaders::compile(device, sources, "shaders/shadow.wgsl", &["PRESKINNED"])?;
-        (Some((module, toon)), Some(shadow))
+        (Some((module, toon, outline)), Some(shadow))
     } else {
         (None, None)
     };
@@ -2484,13 +2556,37 @@ fn build_pipelines(
             ));
             all
         },
+        outline: {
+            let mut all = HashMap::new();
+            all.insert(
+                OutlineKind::Static,
+                create_outline_pipeline(device, &[frame, material], color_format, &outline, false),
+            );
+            all.insert(
+                OutlineKind::Skinned,
+                create_outline_pipeline(
+                    device,
+                    &[frame, material, joints],
+                    color_format,
+                    &outline,
+                    true,
+                ),
+            );
+            if let (Some((_, _, module)), Some(read)) = (preskin_module.as_ref(), read) {
+                all.insert(
+                    OutlineKind::Preskinned,
+                    create_outline_preskin(device, [frame, material, read], color_format, module),
+                );
+            }
+            all
+        },
         lines: [
             create_line_pipeline(device, frame, color_format, &debug, false),
             create_line_pipeline(device, frame, color_format, &debug, true),
         ],
         shadows: create_shadow_pipelines(device, [shadow_view, material, joints], &shadow),
         preskin: match (preskin_module.as_ref(), read) {
-            (Some((pbr, toon)), Some(read)) => {
+            (Some((pbr, toon, _)), Some(read)) => {
                 let layouts = [frame, material, read];
                 let mut all = HashMap::new();
                 for (module, is_toon) in [(pbr, false), (toon, true)] {
@@ -2523,6 +2619,8 @@ struct ShaderSetup {
 }
 
 /// Пайплайны и compute-скиннинг. Шейдеры движка обязаны собираться.
+// Кортеж разбирается сразу в поля `SceneRenderer` — отдельная структура ради одного места
+#[allow(clippy::type_complexity)]
 fn assemble_pipelines(
     device: &wgpu::Device,
     sources: &HashMap<String, String>,
@@ -2531,6 +2629,7 @@ fn assemble_pipelines(
     layouts: [&wgpu::BindGroupLayout; 3],
 ) -> (
     HashMap<PipelineKind, wgpu::RenderPipeline>,
+    HashMap<OutlineKind, wgpu::RenderPipeline>,
     [wgpu::RenderPipeline; 2],
     ShadowResources,
     SkinState,
@@ -2565,7 +2664,7 @@ fn assemble_pipelines(
         morph_weights: Vec::new(),
         morph_slots: HashMap::new(),
     };
-    (built.pbr, built.lines, shadows, skin)
+    (built.pbr, built.outline, built.lines, shadows, skin)
 }
 
 /// UV исходного меша. Смещение 24 — после позиции и нормали; макрос раскладки так не умеет.
@@ -2970,6 +3069,131 @@ fn create_pipeline(
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Состояние глубины и цвета оболочки контура: тыльные грани, глубина пишется, без смешивания.
+fn outline_states(
+    color_format: wgpu::TextureFormat,
+) -> (
+    wgpu::PrimitiveState,
+    wgpu::DepthStencilState,
+    [Option<wgpu::ColorTargetState>; 1],
+) {
+    (
+        wgpu::PrimitiveState {
+            cull_mode: Some(wgpu::Face::Front),
+            ..Default::default()
+        },
+        wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        },
+        [Some(wgpu::ColorTargetState {
+            format: color_format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })],
+    )
+}
+
+/// Пайплайн оболочки (ИГ-03) с вершинами меша: обычный или со скиннингом в шейдере.
+fn create_outline_pipeline(
+    device: &wgpu::Device,
+    layouts: &[&wgpu::BindGroupLayout],
+    color_format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    skinned: bool,
+) -> wgpu::RenderPipeline {
+    let layouts: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().copied().map(Some).collect();
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("outline"),
+        bind_group_layouts: &layouts,
+        ..Default::default()
+    });
+    let vertex_layout = Some(wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+    });
+    let skin_layout = Some(wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<SkinVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
+    });
+    let instance = Some(instance_layout(OUTLINE_ATTRS));
+    let skinned_buffers = [vertex_layout.clone(), skin_layout, instance.clone()];
+    let static_buffers = [vertex_layout, instance];
+    let (primitive, depth, targets) = outline_states(color_format);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("outline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(if skinned {
+                "vs_outline_skinned"
+            } else {
+                "vs_outline"
+            }),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: if skinned {
+                &skinned_buffers
+            } else {
+                &static_buffers
+            },
+        },
+        primitive,
+        depth_stencil: Some(depth),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_outline"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Пайплайн оболочки для позы из compute. Буферы — как у поверхности (UV меша и экземпляры),
+/// чтобы рисовать тем же набором привязок сразу после неё.
+fn create_outline_preskin(
+    device: &wgpu::Device,
+    layouts: [&wgpu::BindGroupLayout; 3],
+    color_format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("outline_preskin"),
+        bind_group_layouts: &layouts.map(Some),
+        ..Default::default()
+    });
+    let buffers = [Some(uv_layout()), Some(instance_layout(OUTLINE_ATTRS))];
+    let (primitive, depth, targets) = outline_states(color_format);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("outline_preskin"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_outline_preskinned"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &buffers,
+        },
+        primitive,
+        depth_stencil: Some(depth),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_outline"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,

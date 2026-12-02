@@ -8,4 +8,6 @@
     rim: (strength: 0.55, width: 0.28, color: (1.0, 0.93, 0.82)),
     specular: (strength: 0.45, threshold: 0.986),
     tonemap: Soft,
+    // Контур (ИГ-03): тонкий и не чёрный — подчёркивает, не режет
+    outline: (width: 1.0, color: (0.09, 0.07, 0.1)),
 )

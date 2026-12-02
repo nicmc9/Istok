@@ -146,6 +146,8 @@ pub(crate) struct PostRenderer {
     /// `None` — SMAA не создался (ошибка в шейдере): сглаживает FXAA, остальные постэффекты
     /// работают.
     pub smaa: Option<crate::smaa::SmaaRenderer>,
+    /// Экранный контур (ИГ-03): пишет в HDR-кадр, поэтому живёт с постэффектами.
+    pub contour: Option<crate::contour::ContourRenderer>,
 }
 
 /// Один полноэкранный проход.
@@ -257,6 +259,9 @@ impl PostRenderer {
             smaa: crate::smaa::SmaaRenderer::new(device, queue, sources)
                 .inspect_err(|error| tracing::warn!("SMAA недоступен, будет FXAA: {error}"))
                 .ok(),
+            contour: crate::contour::ContourRenderer::new(device, sources, HDR_FORMAT)
+                .inspect_err(|error| tracing::warn!("Экранный контур недоступен: {error}"))
+                .ok(),
         })
     }
 
@@ -268,6 +273,9 @@ impl PostRenderer {
     ) -> Result<(), String> {
         self.module = crate::shaders::compile(device, sources, "shaders/post.wgsl", &[])?;
         self.pipelines.clear();
+        if let Some(contour) = &mut self.contour {
+            contour.rebuild(device, sources, HDR_FORMAT)?;
+        }
         match &mut self.smaa {
             Some(smaa) => smaa.rebuild(device, sources),
             None => Ok(()),
