@@ -109,6 +109,10 @@ pub(crate) struct Renderer {
     /// Временные текстуры render graph, переиспользуемые между кадрами.
     pool: crate::graph::TexturePool,
     timer: Option<crate::gpu_timer::GpuTimer>,
+    /// Отправленные кадры, которые GPU, возможно, ещё рисует. Больше [`FRAMES_IN_FLIGHT`] —
+    /// ждём самый старый: без окна (и под нагрузкой) процессор иначе убегает вперёд, а очередь
+    /// GPU и промежуточные буферы `write_buffer` копятся гигабайтами.
+    in_flight: std::collections::VecDeque<wgpu::SubmissionIndex>,
     /// Исходники шейдеров по имени (`shaders/pbr.wgsl`): встроенные, затем обновления.
     shader_sources: std::collections::HashMap<String, String>,
     /// Текстуры интерфейса, которые нужно освободить после отрисовки кадра.
@@ -163,6 +167,7 @@ impl Renderer {
             ui_images: std::collections::HashMap::new(),
             pool: crate::graph::TexturePool::default(),
             timer: None,
+            in_flight: std::collections::VecDeque::new(),
             shader_sources: crate::shaders::embedded_sources(),
         }
     }
@@ -391,6 +396,7 @@ impl Renderer {
         self.overlays = None;
         self.ui = None;
         self.timer = None;
+        self.in_flight.clear();
         self.pool = crate::graph::TexturePool::default();
         self.ui_free.clear();
         for reply in self.screenshots.drain(..) {
@@ -865,6 +871,7 @@ impl Renderer {
             scene,
             &mut self.screenshots,
             self.timer.as_ref(),
+            &mut self.in_flight,
             Present {
                 encoder,
                 ui_commands,
@@ -887,12 +894,16 @@ struct Present {
     timer_slot: Option<usize>,
 }
 
+/// Сколько кадров GPU может отставать от процессора: третий ждёт, пока GPU закончит первый.
+const FRAMES_IN_FLIGHT: usize = 2;
+
 /// Отправка кадра. Пояс заливки закрывается здесь: копии уже записаны в энкодер.
 fn submit_present(
     gpu: &Gpu,
     scene: &mut SceneRenderer,
     screenshots: &mut Vec<ReplySender<Result<Screenshot, String>>>,
     timer: Option<&crate::gpu_timer::GpuTimer>,
+    in_flight: &mut std::collections::VecDeque<wgpu::SubmissionIndex>,
     present: Present,
 ) {
     let _zone = tracing::trace_span!("submit_present").entered();
@@ -904,8 +915,20 @@ fn submit_present(
         timer_slot,
     } = present;
     scene.finish_uploads(&encoder);
-    gpu.queue
+    let index = gpu
+        .queue
         .submit(ui_commands.into_iter().chain([encoder.finish()]));
+    in_flight.push_back(index);
+    // Не больше FRAMES_IN_FLIGHT кадров в очереди GPU (с окном так держит и показ на экране)
+    while in_flight.len() > FRAMES_IN_FLIGHT {
+        if let Some(oldest) = in_flight.pop_front() {
+            let _zone = tracing::trace_span!("wait_gpu").entered();
+            let _ = gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(oldest),
+                timeout: None,
+            });
+        }
+    }
     if let Some(readback) = readback {
         let result = readback.read(&gpu.device);
         for reply in screenshots.drain(..) {
