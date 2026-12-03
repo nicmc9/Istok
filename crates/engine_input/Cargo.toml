@@ -14,3 +14,8 @@ engine_core = { workspace = true }
 engine_ecs = { workspace = true }
 engine_math = { workspace = true }
 engine_platform = { workspace = true }
+tracing = { workspace = true }
+
+# Геймпады (Б-27): desktop и Web. На телефонах gilrs нет — там экранное управление
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+gilrs = { workspace = true }

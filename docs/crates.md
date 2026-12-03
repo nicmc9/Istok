@@ -13,6 +13,7 @@
 | `jni` 0.22 | Вызовы Java из Rust | JNI из NDK (`JNIEnv`) | Та же версия, что у `android-activity`. Отступы системных панелей и выреза (`android_insets.rs`) — `android-activity` 0.6 их не отдаёт |
 
 | `raw-window-handle` 0.6 | Общий интерфейс «дай native-хэндл окна» (HWND, NSView, ANativeWindow, canvas) | `void*` + enum типа окна | Через него `wgpu` создаёт surface, не зная про `winit` |
+| `gilrs` 0.11 | Геймпады: кнопки и оси, подключение на лету, база раскладок SDL | SDL2 GameController, XInput | Б-27. Desktop и Web (Gamepad API браузера) одним API; на телефонах не подключается — там экранное управление. На Linux нужен `libudev` (в CI — `libudev-dev`) |
 | `web-time` 1.1 | `Instant`/`Duration`, работающие в браузере | — | `std::time::Instant` в wasm паникует. На native это просто `std::time` |
 
 ## Ядро

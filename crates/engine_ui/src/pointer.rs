@@ -9,7 +9,7 @@
 
 use engine_core::{Time, Window};
 use engine_ecs::prelude::*;
-use engine_input::{Input, Key, MouseButton};
+use engine_input::{GamepadButton, Input, Key, MouseButton};
 use engine_math::Vec2;
 
 use crate::{
@@ -249,6 +249,8 @@ pub(crate) fn ui_pointer(
 
 /// Фокус: Tab — дальше (Shift+Tab — назад), стрелки — в фокусе, Enter — нажать, Esc — выйти.
 /// Стрелки и Enter без фокуса не трогаем: ими может управлять игра.
+/// Геймпад (Б-27): крестовина — как Tab (без фокуса — с первой кнопки: мыши у геймпада нет),
+/// нижняя кнопка (A) — нажать, правая (B) — выйти.
 fn keyboard_focus(
     input: &Input,
     solids: &[Solid],
@@ -257,8 +259,16 @@ fn keyboard_focus(
     clicks: &mut Vec<Entity>,
 ) {
     let shift = input.key_down(Key::ShiftLeft) || input.key_down(Key::ShiftRight);
+    let pad_next =
+        input.pad_pressed(GamepadButton::DPadDown) || input.pad_pressed(GamepadButton::DPadRight);
+    let pad_back =
+        input.pad_pressed(GamepadButton::DPadUp) || input.pad_pressed(GamepadButton::DPadLeft);
     let step = if input.key_pressed(Key::Tab) {
         Some(if shift { -1 } else { 1 })
+    } else if pad_next {
+        Some(1)
+    } else if pad_back {
+        Some(-1)
     } else if focus.0.is_some() && (input.key_pressed(Key::Down) || input.key_pressed(Key::Right)) {
         Some(1)
     } else if focus.0.is_some() && (input.key_pressed(Key::Up) || input.key_pressed(Key::Left)) {
@@ -294,10 +304,10 @@ fn keyboard_focus(
             focus.0 = Some(buttons[next].1);
         }
     }
-    if input.key_pressed(Key::Escape) {
+    if input.key_pressed(Key::Escape) || input.pad_pressed(GamepadButton::East) {
         focus.0 = None;
     }
-    if input.key_pressed(Key::Enter)
+    if (input.key_pressed(Key::Enter) || input.pad_pressed(GamepadButton::South))
         && let Some(current) = focus.0
     {
         clicks.push(current);

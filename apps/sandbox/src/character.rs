@@ -213,7 +213,12 @@ pub fn bind_actions(mut actions: ResMut<Actions>) {
         .bind("move", Binding::arrows())
         .bind("run", Key::ShiftLeft)
         .bind("run", Key::ShiftRight)
-        .bind("look", Key::L);
+        .bind("look", Key::L)
+        // Геймпад (Б-27): левый стик или крестовина — идти, правый бампер — бег, Y — оглядеться
+        .bind("move", Binding::Stick(Stick::Left))
+        .bind("move", Binding::DPad)
+        .bind("run", GamepadButton::RightBumper)
+        .bind("look", GamepadButton::North);
 }
 
 /// Экранное управление лисой: стик слева, «бег» и «оглядеться» справа. Видно на телефонах

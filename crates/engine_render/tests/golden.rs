@@ -432,9 +432,12 @@ fn golden_ortho_shadow() {
         },
         Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    // Каскады орто берутся по видимому в прошлом кадре — пара кадров
-    for _ in 0..4 {
+    // Камера прыгнула на 100 м, а рендер смешивает её положение между шагами логики: пока не
+    // прошло двух шагов (часы настоящие), кадр — из точки посередине. И каскады орто берутся
+    // по видимому в прошлом кадре
+    for _ in 0..10 {
         app.update();
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let shot = screenshot(&mut app);
     compare("ortho_shadow", &shot);

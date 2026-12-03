@@ -78,7 +78,8 @@ pub mod prelude {
     pub use engine_debug::DebugPlugin;
     pub use engine_ecs::prelude::*;
     pub use engine_input::{
-        Actions, Binding, Corner, Input, InputPlugin, Key, MouseButton, TouchButton, TouchStick,
+        Actions, Binding, Corner, GamepadAxis, GamepadButton, Input, InputPlugin, Key, MouseButton,
+        Stick, TouchButton, TouchStick,
     };
     pub use engine_math::*;
     pub use engine_net::{NetPlugin, NetStats};

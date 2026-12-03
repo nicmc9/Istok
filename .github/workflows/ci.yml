@@ -43,7 +43,7 @@ jobs:
       # Звук (cpal) на Linux выводит через ALSA — нужны заголовки. Звуковой карты на раннере нет:
       # движок пишет ошибку в лог и работает без звука, тесты используют заглушку
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets
       # Профилирование выключено по умолчанию — проверяем отдельно, чтобы не сломалось незаметно

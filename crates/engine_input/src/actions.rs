@@ -25,6 +25,7 @@ use engine_math::Vec2;
 use engine_platform::{Key, MouseButton};
 
 use crate::Input;
+use crate::gamepad::{GamepadAxis, GamepadButton, Stick};
 
 /// Источник действия.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,14 @@ pub enum Binding {
         down: Key,
         up: Key,
     },
+    /// Кнопка геймпада.
+    Pad(GamepadButton),
+    /// Стик геймпада — ось с мёртвой зоной.
+    Stick(Stick),
+    /// Крестовина — ось из четырёх кнопок.
+    DPad,
+    /// Ось геймпада (курок 0..1) — по Y, как кнопка с силой.
+    PadAxis(GamepadAxis),
 }
 
 impl Binding {
@@ -76,6 +85,19 @@ impl Binding {
                 held(input.key_down(right)) - held(input.key_down(left)),
                 held(input.key_down(up)) - held(input.key_down(down)),
             ),
+            Self::Pad(button) => Vec2::new(0.0, held(input.pad_down(button))),
+            Self::Stick(stick) => input.stick(stick),
+            Self::DPad => Vec2::new(
+                held(input.pad_down(GamepadButton::DPadRight))
+                    - held(input.pad_down(GamepadButton::DPadLeft)),
+                held(input.pad_down(GamepadButton::DPadUp))
+                    - held(input.pad_down(GamepadButton::DPadDown)),
+            ),
+            // Курок нажат чуть-чуть — ещё не действие
+            Self::PadAxis(axis) => {
+                let value = input.pad_axis(axis);
+                Vec2::new(0.0, if value.abs() > 0.1 { value } else { 0.0 })
+            }
         }
     }
 }
@@ -83,6 +105,12 @@ impl Binding {
 impl From<Key> for Binding {
     fn from(key: Key) -> Self {
         Self::Key(key)
+    }
+}
+
+impl From<GamepadButton> for Binding {
+    fn from(button: GamepadButton) -> Self {
+        Self::Pad(button)
     }
 }
 
@@ -215,6 +243,48 @@ mod tests {
 
     fn press(input: &mut Input, key: Key, pressed: bool) {
         input.apply(InputEvent::Key { key, pressed });
+    }
+
+    /// Б-27: стик, крестовина и кнопка геймпада — те же действия, что клавиши; клавиатура
+    /// у интерфейса геймпад не глушит.
+    #[test]
+    fn gamepad_drives_actions() {
+        use crate::gamepad::{GamepadAxis, GamepadButton, GamepadEvent, Stick};
+        let (mut input, mut actions) = (Input::default(), Actions::default());
+        actions
+            .bind("move", Binding::wasd())
+            .bind("move", Binding::Stick(Stick::Left))
+            .bind("move", Binding::DPad)
+            .bind("run", GamepadButton::RightBumper);
+        input.apply_gamepad(GamepadEvent::Axis {
+            id: 0,
+            axis: GamepadAxis::LeftY,
+            value: 1.0,
+        });
+        input.apply_gamepad(GamepadEvent::Button {
+            id: 0,
+            button: GamepadButton::RightBumper,
+            pressed: true,
+        });
+        input.block_keyboard();
+        actions.update(&input);
+        assert!((actions.axis("move").y - 1.0).abs() < 1e-5);
+        assert!(actions.pressed("run"));
+        // Стик в мёртвой зоне — стоим; крестовина — идём
+        input.apply_gamepad(GamepadEvent::Axis {
+            id: 0,
+            axis: GamepadAxis::LeftY,
+            value: 0.05,
+        });
+        actions.update(&input);
+        assert_eq!(actions.axis("move"), Vec2::ZERO);
+        input.apply_gamepad(GamepadEvent::Button {
+            id: 0,
+            button: GamepadButton::DPadLeft,
+            pressed: true,
+        });
+        actions.update(&input);
+        assert!((actions.axis("move").x + 1.0).abs() < 1e-5);
     }
 
     #[test]

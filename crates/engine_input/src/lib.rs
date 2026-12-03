@@ -10,13 +10,15 @@
 //! - Действия ([`Actions`], Б-04): игра читает «идти», «прыжок», а не клавиши; у действия
 //!   любые источники — клавиши, мышь, ось из четырёх клавиш, экранные стик и кнопки.
 //! - Экранное управление на телефонах ([`TouchStick`], [`TouchButton`]).
-//! - Геймпады — Б-27.
+//! - Геймпады (Б-27, [`gamepad`]): `gilrs` на desktop и Web; в действиях — `Binding::Pad`,
+//!   `Binding::Stick`, `Binding::DPad`, `Binding::PadAxis`; интерфейс — крестовина и A/B.
 //! - Захват указателя (ИГ-09а): интерфейс игры в наборе [`PointerSystems`] объявляет, что
 //!   указатель над ним (`block_pointer`), — тогда игра не видит нажатий, колеса и перетаскивания,
 //!   начатых над интерфейсом, как экранный стик прячет своё касание. Сам интерфейс читает ввод
 //!   до захвата: `*_raw`.
 
 mod actions;
+pub mod gamepad;
 mod touch;
 
 use std::collections::{HashMap, HashSet};
@@ -29,6 +31,7 @@ use engine_platform::InputEvent;
 pub use engine_platform::{Key, MouseButton, TouchPhase};
 
 pub use actions::{ActionState, Actions, Binding};
+pub use gamepad::{GamepadAxis, GamepadButton, GamepadEvent, GamepadInput, Stick};
 pub use touch::{Corner, INPUT_TOUCH_CONTROLS, TouchButton, TouchControl, TouchStick};
 
 #[derive(Debug, Default)]
@@ -47,12 +50,18 @@ pub struct PointerSystems;
 
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
+        // Геймпады — ресурс главного потока: gilrs держит устройства ОС
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(backend) = gamepad::backend::GilrsBackend::new() {
+            app.world_mut().insert_non_send(backend);
+        }
         app.register_cvar(&INPUT_TOUCH_CONTROLS)
+            .add_message::<GamepadInput>()
             .init_resource::<Input>()
             .init_resource::<Actions>()
             .add_systems(
                 Stage::PreUpdate,
-                (update_input, touch::update_touch_controls)
+                (update_input, poll_gamepads, touch::update_touch_controls)
                     .chain()
                     .in_set(InputSystems)
                     .before(PointerSystems),
@@ -100,6 +109,7 @@ pub struct Input {
     pointer_captured: bool,
     /// Клавиатура у интерфейса в этом кадре (фокус в поле ввода, консоль): действия её не видят.
     keyboard_blocked: bool,
+    gamepads: gamepad::Gamepads,
 }
 
 impl Input {
@@ -186,6 +196,40 @@ impl Input {
     /// Клавиатура не занята интерфейсом.
     pub fn keyboard_free(&self) -> bool {
         !self.keyboard_blocked
+    }
+
+    /// Событие геймпада (их подаёт опрос `gilrs`; тесты и мост — так же).
+    pub fn apply_gamepad(&mut self, event: GamepadEvent) {
+        self.gamepads.apply(event);
+    }
+
+    /// Кнопка геймпада удерживается (на любом из подключённых).
+    pub fn pad_down(&self, button: GamepadButton) -> bool {
+        self.gamepads.down(button)
+    }
+
+    /// Кнопка геймпада нажата в этом кадре.
+    pub fn pad_pressed(&self, button: GamepadButton) -> bool {
+        self.gamepads.pressed(button)
+    }
+
+    pub fn pad_released(&self, button: GamepadButton) -> bool {
+        self.gamepads.released(button)
+    }
+
+    /// Ось геймпада без мёртвой зоны: стики −1..1 (Y вверх), курки 0..1.
+    pub fn pad_axis(&self, axis: GamepadAxis) -> f32 {
+        self.gamepads.axis(axis)
+    }
+
+    /// Стик с мёртвой зоной ([`gamepad::STICK_DEADZONE`]).
+    pub fn stick(&self, stick: Stick) -> Vec2 {
+        self.gamepads.stick(stick)
+    }
+
+    /// Сколько геймпадов подключено.
+    pub fn gamepad_count(&self) -> usize {
+        self.gamepads.count()
     }
 
     /// Кнопка удерживается — без учёта интерфейса (для самого интерфейса).
@@ -283,6 +327,7 @@ impl Input {
         self.buttons_released.clear();
         self.pointer_blocked = false;
         self.keyboard_blocked = false;
+        self.gamepads.begin_frame();
         // Захват держится, пока нажата хоть одна кнопка
         if self.buttons_down.is_empty() {
             self.pointer_captured = false;
@@ -365,10 +410,31 @@ impl Input {
     }
 }
 
-fn update_input(mut input: ResMut<Input>, mut events: MessageReader<PlatformInput>) {
+/// События геймпадов с прошлого кадра — в `Input` (после `begin_frame`).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn poll_gamepads(
+    mut input: ResMut<Input>,
+    backend: Option<NonSendMut<gamepad::backend::GilrsBackend>>,
+) {
+    if let Some(mut backend) = backend {
+        backend.poll(|event| input.apply_gamepad(event));
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn poll_gamepads() {}
+
+fn update_input(
+    mut input: ResMut<Input>,
+    mut events: MessageReader<PlatformInput>,
+    mut pads: MessageReader<GamepadInput>,
+) {
     input.begin_frame();
     for PlatformInput(event) in events.read() {
         input.apply(*event);
+    }
+    for GamepadInput(event) in pads.read() {
+        input.apply_gamepad(*event);
     }
 }
 

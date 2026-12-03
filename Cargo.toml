@@ -114,6 +114,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 basisu = "0.1.0"
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_lights_punctual"] }
 wasm-bindgen-futures = "0.4.80"
+# Геймпады (Б-27): desktop (на Linux — libudev) и Web (Gamepad API браузера)
+gilrs = "0.11.2"
 web-sys = "0.3.107"
 js-sys = "0.3"
 console_error_panic_hook = "0.1.7"

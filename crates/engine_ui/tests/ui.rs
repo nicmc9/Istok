@@ -361,3 +361,43 @@ fn keyboard_focus_and_enter() {
     key(&mut app, Key::Escape);
     assert_eq!(app.world().resource::<UiFocus>().0, None);
 }
+
+/// Б-27: геймпад — крестовина ведёт фокус (без фокуса — с первой кнопки), A нажимает, B выходит.
+#[test]
+fn gamepad_focus_and_press() {
+    use engine_input::{GamepadButton, GamepadEvent, GamepadInput};
+    let mut app = app();
+    let first = button(&mut app);
+    let second = app
+        .world_mut()
+        .spawn((
+            UiNode {
+                offset: Vec2::new(0.0, 60.0),
+                ..UiNode::fixed(100.0, 50.0)
+            },
+            UiButton::default(),
+        ))
+        .id();
+    app.update();
+    let pad = |app: &mut App, button: GamepadButton| {
+        for pressed in [true, false] {
+            app.world_mut()
+                .write_message(GamepadInput(GamepadEvent::Button {
+                    id: 0,
+                    button,
+                    pressed,
+                }));
+            app.update();
+        }
+    };
+    pad(&mut app, GamepadButton::DPadDown);
+    assert_eq!(app.world().resource::<UiFocus>().0, Some(first));
+    pad(&mut app, GamepadButton::DPadDown);
+    assert_eq!(app.world().resource::<UiFocus>().0, Some(second));
+    pad(&mut app, GamepadButton::DPadUp);
+    assert_eq!(app.world().resource::<UiFocus>().0, Some(first));
+    pad(&mut app, GamepadButton::South);
+    assert_eq!(app.world().resource::<Clicks>().0, vec![first]);
+    pad(&mut app, GamepadButton::East);
+    assert_eq!(app.world().resource::<UiFocus>().0, None);
+}

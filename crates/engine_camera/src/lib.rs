@@ -15,15 +15,15 @@
 //!   частоте кадров. `snap()` — без догоняния (смена сцены).
 //! - **Ввод:** мышь — левая кнопка вращает, правая или средняя двигает, колесо приближает;
 //!   тачпад — два пальца вращают, щипок приближает; экран — палец вращает, два пальца:
-//!   щипок приближает, сдвиг двигает. Действия `camera.zoom_in` / `camera.zoom_out` (по
-//!   умолчанию Q / E). Над интерфейсом (`Input::pointer_free`) камера ввод не берёт.
+//!   щипок приближает, сдвиг двигает; геймпад — правый стик вращает, курки приближают и
+//!   отдаляют. Действия `camera.zoom_in` / `camera.zoom_out` (по умолчанию Q / E). Над интерфейсом (`Input::pointer_free`) камера ввод не берёт.
 //! - **Орто** (`Projection::Orthographic`): зум меняет размер вида так, что кадр тот же, что у
 //!   перспективы на этом расстоянии, а камера отходит далеко назад (`ortho_back`).
 //! - **Тряска** — только вид: цель и состояние не сдвигаются, после неё камера там же.
 
 use engine_core::{App, Plugin, Stage, Time};
 use engine_ecs::prelude::*;
-use engine_input::{Actions, Input, Key, MouseButton};
+use engine_input::{Actions, GamepadAxis, Input, Key, MouseButton, Stick};
 use engine_math::{Quat, Vec2, Vec3};
 use engine_scene::{Camera, GlobalTransform, Projection, Transform};
 
@@ -336,6 +336,11 @@ fn gesture(input: &Input, actions: Option<&Actions>, dt: f32) -> Gesture {
             g.pan += (a.position + b.position - a.previous - b.previous) * 0.5;
         }
     }
+    // Геймпад (Б-27): правый стик вращает (вверх — взгляд вверх), курки — зум
+    let stick = input.stick(Stick::Right);
+    g.orbit += Vec2::new(stick.x, -stick.y) * STICK_SPEED * dt;
+    g.zoom +=
+        (input.pad_axis(GamepadAxis::RightTrigger) - input.pad_axis(GamepadAxis::LeftTrigger)) * dt;
     if let Some(actions) = actions {
         if actions.down("camera.zoom_in") {
             g.zoom += dt;
@@ -349,6 +354,9 @@ fn gesture(input: &Input, actions: Option<&Actions>, dt: f32) -> Gesture {
 
 /// Радиан поворота на пиксель жеста.
 const ROTATE: f32 = 0.006;
+
+/// Стик до упора — как мышь на столько пикселей в секунду (~2.7 рад/с).
+const STICK_SPEED: f32 = 450.0;
 
 fn rig_input(
     input: Option<Res<Input>>,
