@@ -28,6 +28,8 @@ engine_ui = { workspace = true }
 engine_pick = { workspace = true }
 engine_save = { workspace = true }
 engine_camera = { workspace = true }
+engine_services = { workspace = true }
+engine_steam = { workspace = true, optional = true }
 engine_physics = { workspace = true, optional = true }
 engine_physics_rapier = { workspace = true, optional = true }
 engine_audio = { workspace = true, optional = true }
@@ -47,6 +49,10 @@ physics = ["dep:engine_physics", "dep:engine_physics_rapier"]
 # Мост для агентов (ИГ-17): управление движком по 127.0.0.1. Для разработки; в релиз игры
 # не включать. Старт — CVar `dev.bridge`.
 bridge = ["dep:engine_bridge"]
+# Steam (ИГ-15): бэкенд сервисов платформы — достижения, статистика, Steam Cloud, оверлей.
+# Только desktop; на остальных платформах `SteamPlugin` ничего не делает. Старт — клиент
+# Steam запущен, App ID — CVar `steam.app_id` или `steam_appid.txt`.
+steam = ["dep:engine_steam"]
 # Профилирование через Tracy (native) — см. engine_platform::profiling
 profiling = ["engine_platform/profiling", "engine_ecs/trace"]
 # mimalloc вместо системного аллокатора (native). На Web не действует.

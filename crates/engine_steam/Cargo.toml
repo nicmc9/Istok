@@ -1,0 +1,20 @@
+[package]
+name = "engine_steam"
+description = "Бэкенд сервисов платформы Steam (ИГ-15) через steamworks; только desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+engine_core = { workspace = true }
+engine_ecs = { workspace = true }
+engine_services = { workspace = true }
+tracing = { workspace = true }
+
+# Steamworks SDK есть только для desktop (macOS, Windows, Linux)
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+steamworks = { workspace = true }

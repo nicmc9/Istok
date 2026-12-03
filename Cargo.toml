@@ -39,6 +39,8 @@ engine_ui = { path = "crates/engine_ui" }
 engine_pick = { path = "crates/engine_pick" }
 engine_save = { path = "crates/engine_save" }
 engine_camera = { path = "crates/engine_camera" }
+engine_services = { path = "crates/engine_services" }
+engine_steam = { path = "crates/engine_steam" }
 
 # Сторонние (описание каждого — docs/crates.md)
 winit = "0.30.13"
@@ -116,6 +118,8 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 wasm-bindgen-futures = "0.4.80"
 # Геймпады (Б-27): desktop (на Linux — libudev) и Web (Gamepad API браузера)
 gilrs = "0.11.2"
+# Steam (ИГ-15): обёртка Steamworks SDK, библиотеки SDK — внутри крейта. Только feature `steam`
+steamworks = "0.13.1"
 web-sys = "0.3.107"
 js-sys = "0.3"
 console_error_panic_hook = "0.1.7"

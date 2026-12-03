@@ -1,0 +1,16 @@
+[package]
+name = "engine_services"
+description = "Сервисы платформы (ИГ-15): достижения, статистика, облачные слоты, оверлей, язык — фасад и пустой бэкенд"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+engine_core = { workspace = true }
+engine_ecs = { workspace = true }
+engine_text = { workspace = true }
+tracing = { workspace = true }

@@ -23,3 +23,7 @@ engine = { workspace = true, features = ["physics", "audio", "bridge"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
+
+[features]
+# Steam (ИГ-15): `cargo run -p sandbox --features steam -- --cvar steam.app_id=480`
+steam = ["engine/steam"]

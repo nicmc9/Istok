@@ -1058,6 +1058,23 @@ F6 (`debug.skeleton`) — кости линиями поверх сцены; о�
   `AudioOutput`. Он создаётся лениво: на native — в первом кадре, на Web — после первого жеста
   пользователя (иначе браузер не даст звук). Нет устройства — ошибка в лог, игра без звука.
 
+## Сервисы платформы (ИГ-15, `engine_services`, `engine_steam`)
+
+Фасад — ресурс `Services` с бэкендом `ServicesBackend`: `unlock`/`clear`/`achieved`,
+`stat`/`set_stat`/`add_stat` (с отправкой — у Steam `StoreStats`), `cloud_write/read/delete/list`
+(облачные слоты — файлы облака платформы), `language()` (ISO 639-1), `overlay_active()`. Ошибка
+бэкенда не роняет игру: в лог, игре — `false`/`None`. Без платформы — `NullBackend`: всё в
+памяти, игра ведёт себя так же. Раз в кадр (`First`) бэкенд обрабатывает события платформы;
+оверлей открылся — сообщение `OverlayChanged` и пауза шага логики (CVar
+`services.pause_on_overlay`), закрылся — пауза снимается, только если её поставил оверлей. При
+запуске язык платформы ставится в `locale`, если `locale` никто не задавал (`CVar::version`).
+
+Steam (`SteamPlugin`, feature `steam`, только desktop): `Client::init` / `init_app(steam.app_id)`;
+нет клиента Steam — причина в лог, остаётся пустой бэкенд. Оверлей — обратный вызов
+`GameOverlayActivated`, язык — `current_game_language` («russian» → «ru»), облако — Steam
+Cloud, достижения и статистика — имена из настроек приложения в Steamworks. Облачные слоты пока
+отдельно от `engine_save` (локальные слоты) — синхронизацию решает игра.
+
 ## Управление камерой (ИГ-12, `engine_camera`)
 
 `CameraRig` на сущности камеры: точка взгляда `target`, `distance`, `yaw`, `pitch`, пределы

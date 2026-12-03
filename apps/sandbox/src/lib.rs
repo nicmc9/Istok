@@ -12,6 +12,7 @@ mod physics;
 mod pick;
 mod save;
 mod scenes;
+mod services;
 
 use engine::platform::{LaunchContext, PlatformConfig, PlatformError};
 use engine::prelude::*;
@@ -34,11 +35,15 @@ pub fn run(launch: LaunchContext) -> Result<(), PlatformError> {
         .add_plugin(PickPlugin)
         .add_plugin(CameraPlugin)
         .add_plugin(SavePlugin)
+        .add_plugin(ServicesPlugin)
         .add_plugin(SerializePlugin)
         .add_plugin(DebugPlugin)
         .add_plugin(ConsolePlugin)
         .add_plugin(engine::bridge::BridgePlugin)
         .add_plugin(SandboxPlugin);
+    // Steam (ИГ-15) — после ServicesPlugin: ставит свой бэкенд, если клиент Steam запущен
+    #[cfg(feature = "steam")]
+    app.add_plugin(engine::steam::SteamPlugin);
     // CVar из аргументов применяется при регистрации в RenderPlugin, раньше его не прочитать.
     let headless = engine::render::RENDER_HEADLESS.get();
     let mut config = PlatformConfig {
@@ -58,6 +63,9 @@ struct SandboxPlugin;
 impl Plugin for SandboxPlugin {
     fn build(&self, app: &mut App) {
         for command in scenes::console_commands() {
+            app.add_console_command(command);
+        }
+        for command in services::console_commands() {
             app.add_console_command(command);
         }
         for command in pick::console_commands() {

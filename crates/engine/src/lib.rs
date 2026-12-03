@@ -42,6 +42,11 @@ pub use engine_render as render;
 pub use engine_save as save;
 pub use engine_scene as scene;
 pub use engine_serialize as serialize;
+/// Сервисы платформы (ИГ-15): достижения, статистика, облачные слоты, оверлей, язык.
+pub use engine_services as services;
+/// Бэкенд Steam для сервисов (ИГ-15). Feature `steam`, только desktop.
+#[cfg(feature = "steam")]
+pub use engine_steam as steam;
 pub use engine_text as text;
 /// Интерфейс игры (ИГ-09а): элементы, вёрстка, ввод. Отладочный egui — `engine::render::Ui`.
 pub use engine_ui as ui;
@@ -94,6 +99,7 @@ pub mod prelude {
         Transform, Visibility,
     };
     pub use engine_serialize::{LoadScene, SerializePlugin};
+    pub use engine_services::{OverlayChanged, Services, ServicesPlugin};
     pub use engine_text::{Font, Localized, Strings, Text, TextAlign, TextMode, TextPlugin};
     pub use engine_ui::{UiButton, UiClicked, UiInteraction, UiNode, UiPanel, UiPlugin};
 }

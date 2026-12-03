@@ -14,6 +14,7 @@
 
 | `raw-window-handle` 0.6 | Общий интерфейс «дай native-хэндл окна» (HWND, NSView, ANativeWindow, canvas) | `void*` + enum типа окна | Через него `wgpu` создаёт surface, не зная про `winit` |
 | `gilrs` 0.11 | Геймпады: кнопки и оси, подключение на лету, база раскладок SDL | SDL2 GameController, XInput | Б-27. Desktop и Web (Gamepad API браузера) одним API; на телефонах не подключается — там экранное управление. На Linux нужен `libudev` (в CI — `libudev-dev`) |
+| `steamworks` 0.13 | Steamworks SDK: достижения, статистика, Steam Cloud, оверлей, язык | Steamworks SDK (C++) | ИГ-15, крейт `engine_steam` за feature `steam` у `engine`. Библиотеки SDK (`libsteam_api`, `steam_api64`) — внутри крейта, `cargo run` их находит; при раздаче — положить рядом с программой. Только desktop |
 | `web-time` 1.1 | `Instant`/`Duration`, работающие в браузере | — | `std::time::Instant` в wasm паникует. На native это просто `std::time` |
 
 ## Ядро
@@ -125,6 +126,8 @@
 |-------|-----------|
 | `engine_ui` | Интерфейс игры (ИГ-09а, ИГ-09б): элементы `UiNode`, вёрстка, ввод с захватом указателя, кнопки, фокус, полосы, списки, подсказки, элементы над точками мира, экраны и стиль из RON. Рисует `engine_render` (проход `GameUi`). Плагин `UiPlugin`, не feature |
 | `engine_camera` | Управление камерой (ИГ-12): `CameraRig` — орбита, сдвиг, зум с пределами, сглаживание, следование, перелёт, тряска, границы; мышь, тачпад, касания, действия. Плагин `CameraPlugin`, не feature |
+| `engine_services` | Сервисы платформы (ИГ-15): фасад `Services` (достижения, статистика, облачные слоты, оверлей → пауза, язык платформы → `locale`) и пустой бэкенд в памяти. Плагин `ServicesPlugin`, не feature |
+| `engine_steam` | Бэкенд Steam для `engine_services` (`SteamPlugin`), feature `steam` у `engine`, только desktop |
 | `engine_save` | Сохранения игры (ИГ-10): слоты в папке данных пользователя с атомарной записью, версия формата у проекта; на Web — IndexedDB (`web-sys`). Плагин `SavePlugin`, не feature |
 | `engine_pick` | Выбор лучом из камеры (ИГ-05), без физики: `Pickable` на модели или предке, треугольники меша, у скелета — рамки костей в текущей позе, или AABB; наведение (`PickHover`, `HoverChanged`), клик и тап (`Picked`) с учётом интерфейса; системный параметр `Picking` для своих лучей. Плагин `PickPlugin`, не feature |
 | `engine_bridge` | Мост для агентов (ИГ-17): команды запущенному движку по `127.0.0.1` — мир, консоль, скриншоты, пауза и шаги ([bridge.md](bridge.md)). Feature `bridge` у `engine`; включает имена типов в `bevy_ecs` (feature `debug` у `engine_ecs`) |
