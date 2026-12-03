@@ -105,8 +105,13 @@ pub(crate) fn console_commands() -> [ConsoleCommand; 2] {
                     None => 0,
                 };
                 let mut candidates =
-                    world.query_filtered::<Entity, (With<Pickable>, With<SceneRoot>)>();
-                let mut all: Vec<Entity> = candidates.iter(world).collect();
+                    world.query_filtered::<(Entity, Option<&Name>), With<Pickable>>();
+                // Модели и юниты, но не земля
+                let mut all: Vec<Entity> = candidates
+                    .iter(world)
+                    .filter(|(_, name)| name.is_none_or(|n| n.as_str() != "Земля"))
+                    .map(|(entity, _)| entity)
+                    .collect();
                 all.sort();
                 let entity = *all
                     .get(index)

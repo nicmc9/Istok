@@ -18,7 +18,7 @@ use engine::camera::CameraRig;
 pub static SCENE: CVar<CVarString> = CVar::new(
     "sandbox.scene",
     Cow::Borrowed("showcase"),
-    "Сцена: showcase, ui, character, orcs, overlays, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
+    "Сцена: showcase, ui, tactics, character, orcs, overlays, sponza, helmet, sprites, fx или файл scenes/<имя>.scene",
 );
 
 pub static ORCS: CVar<u32> = CVar::new(
@@ -110,6 +110,14 @@ pub fn setup(
         }
         // Частицы (ИГ-08): фонтан, факел, снег, искры удара орка
         "fx" => (Vec3::new(0.0, 1.0, 0.0), 6.5),
+        // Всё вместе (ИГ-16): поле, юниты, выбор, подсветка, путь, интерфейс, удар, слот
+        "tactics" => crate::tactics::spawn(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut clips,
+            &server,
+        ),
         // Наложения (ИГ-06): тысяча клеток с бегущей подсветкой, путь через холм, область
         "overlays" => {
             model("models/orc/orc.glb", 2.0, Vec3::new(-2.7, 0.0, 0.9));
@@ -163,7 +171,7 @@ pub fn setup(
     spawn_floor(&mut commands, &mut meshes, &demo, scene.as_ref());
     if !matches!(
         scene.as_ref(),
-        "sponza" | "helmet" | "orcs" | "character" | "overlays"
+        "sponza" | "helmet" | "orcs" | "character" | "overlays" | "tactics"
     ) {
         let at = if scene.as_ref() == "fx" {
             Vec3::ZERO
@@ -179,7 +187,7 @@ pub fn setup(
         crate::character::spawn_course(&mut commands, &demo);
     } else if !matches!(
         scene.as_ref(),
-        "sponza" | "helmet" | "fx" | "orcs" | "overlays"
+        "sponza" | "helmet" | "fx" | "orcs" | "overlays" | "tactics"
     ) {
         crate::physics::spawn_pyramid(&mut commands, &mut demo);
         // Под передними лапами лисы: без IK они в ступеньке, с IK (клавиша I) — на ней
@@ -222,7 +230,7 @@ fn spawn_camera_and_light(
         },
         Transform::default(),
     ));
-    if scene == "orcs" {
+    if matches!(scene, "orcs" | "tactics") {
         commands.spawn((
             DirectionalLight::default(),
             Transform::from_xyz(4.0, 8.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -254,7 +262,7 @@ fn spawn_floor(
             Pickable::default(),
             Name::new("Земля"),
         ));
-    } else if scene != "sponza" {
+    } else if !matches!(scene, "sponza" | "tactics") {
         commands.spawn((
             // Неподвижное тело из треугольников того же меша, что рисуется
             RigidBody::Fixed,

@@ -99,6 +99,8 @@ pub struct Input {
     touches: HashMap<u64, Touch>,
     /// Касания, начатые в этом кадре.
     started: HashSet<u64>,
+    /// Начаты и отпущены в этом кадре (быстрый тап): уйдут в начале следующего.
+    ending: HashSet<u64>,
     /// Захвачены экранными элементами: их не видят `touches`, `drag_delta`, `pinch_delta`.
     captured: HashSet<u64>,
     /// Касание уже было — устройство сенсорное (для `input.touch_controls=auto` в браузере).
@@ -320,6 +322,9 @@ impl Input {
     }
 
     fn begin_frame(&mut self) {
+        for id in self.ending.drain() {
+            self.touches.remove(&id);
+        }
         self.started.clear();
         self.keys_pressed.clear();
         self.keys_released.clear();
@@ -400,6 +405,14 @@ impl Input {
                             touch.position = position;
                         }
                     }
+                    // Быстрый тап — начало и конец в одном кадре: касание доживает до конца
+                    // кадра, иначе интерфейс и выбор его не увидят (ИГ-16, нашлось на эмуляторе)
+                    TouchPhase::Ended if self.started.contains(&id) => {
+                        if let Some(touch) = self.touches.get_mut(&id) {
+                            touch.position = position;
+                        }
+                        self.ending.insert(id);
+                    }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
                         self.touches.remove(&id);
                         self.started.remove(&id);
@@ -441,6 +454,42 @@ fn update_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Тап короче кадра: в этом кадре — новое касание, в следующем — уже отпущено.
+    #[test]
+    fn tap_within_one_frame_is_seen() {
+        let mut input = Input::default();
+        input.begin_frame();
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            input.apply(InputEvent::Touch {
+                id: 7,
+                phase,
+                x: 5.0,
+                y: 6.0,
+            });
+        }
+        assert_eq!(
+            input.new_touches().collect::<Vec<_>>(),
+            [(7, Vec2::new(5.0, 6.0))]
+        );
+        assert!(input.touch_active(7));
+        input.begin_frame();
+        assert!(!input.touch_active(7), "в следующем кадре — отпущено");
+        // Отменённое — не тап
+        input.apply(InputEvent::Touch {
+            id: 8,
+            phase: TouchPhase::Started,
+            x: 0.0,
+            y: 0.0,
+        });
+        input.apply(InputEvent::Touch {
+            id: 8,
+            phase: TouchPhase::Cancelled,
+            x: 0.0,
+            y: 0.0,
+        });
+        assert_eq!(input.new_touches().count(), 0);
+    }
 
     #[test]
     fn pressed_only_in_first_frame_and_pinch() {

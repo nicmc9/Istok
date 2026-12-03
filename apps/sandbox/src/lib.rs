@@ -1,6 +1,7 @@
 //! Тестовое приложение: 3D-сцена из моделей glTF, орбитальная камера, статистика.
 //!
-//! Сцена выбирается CVar `sandbox.scene`: `showcase` (по умолчанию), `orcs`, `sponza`, `helmet`, `sprites`.
+//! Сцена выбирается CVar `sandbox.scene`: `showcase` (по умолчанию), `tactics`, `ui`, `character`,
+//! `orcs`, `overlays`, `fx`, `sponza`, `helmet`, `sprites`, `text`.
 //! Скриншот: `--cvar render.screenshot=shot.png --cvar render.screenshot_exit=true`.
 
 mod camera;
@@ -13,6 +14,7 @@ mod pick;
 mod save;
 mod scenes;
 mod services;
+mod tactics;
 
 use engine::platform::{LaunchContext, PlatformConfig, PlatformError};
 use engine::prelude::*;
@@ -71,6 +73,17 @@ impl Plugin for SandboxPlugin {
         for command in pick::console_commands() {
             app.add_console_command(command);
         }
+        app.add_console_command(tactics::console_command())
+            .init_resource::<tactics::PendingLoad>()
+            .add_systems(
+                Stage::Update,
+                (
+                    tactics::dress_camera,
+                    tactics::show_reach_and_path.after(pick::show_pick),
+                    tactics::attack,
+                    tactics::finish,
+                ),
+            );
         app.add_console_command(physics::drop_command())
             .add_console_command(character::walk_command())
             .add_console_command(camera::camera_command());

@@ -2,6 +2,7 @@
 # Сборка .app для iOS-симулятора без Xcode-проекта и запуск с выводом логов в терминал.
 #   ./platforms/ios/run_sim.sh                 — симулятор по умолчанию ("iPhone 15")
 #   SIM_DEVICE="iPhone 15 Pro" ./platforms/ios/run_sim.sh
+#   ./platforms/ios/run_sim.sh --cvar sandbox.scene=tactics   — аргументы уходят приложению
 # Для запуска на устройстве нужна подпись сертификатом — это сделаем через Xcode-проект позже.
 set -euo pipefail
 
@@ -29,4 +30,4 @@ xcrun simctl boot "$DEVICE" 2>/dev/null || true   # уже запущен — н
 open -a "$(xcode-select -p)/Applications/Simulator.app" 2>/dev/null || true
 xcrun simctl install "$DEVICE" "$APP"
 # --console-pty: stdout/stderr приложения (наши логи) идут в этот терминал
-xcrun simctl launch --console-pty --terminate-running-process "$DEVICE" com.istok.sandbox
+xcrun simctl launch --console-pty --terminate-running-process "$DEVICE" com.istok.sandbox "$@"

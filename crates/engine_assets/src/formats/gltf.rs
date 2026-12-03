@@ -188,6 +188,53 @@ impl Mesh {
         Self::from_parts("sphere", positions, normals, uvs, indices)
     }
 
+    /// Капсула вдоль Y: цилиндр высотой `height` (без полусфер) и полусферы радиуса
+    /// `radius`; низ на `-height/2 - radius`, центр в начале координат. Юнит, пешка, столб.
+    pub fn capsule(radius: f32, height: f32, segments: u32, rings: u32) -> Self {
+        // Чётное число колец: экватор — граница полусфер, его ряд вершин раздваивается
+        let (segments, rings) = (segments.max(3), (rings.max(2) + 1) & !1);
+        let half = height.max(0.0) * 0.5;
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let total = radius * std::f32::consts::PI + height.max(0.0);
+        #[allow(clippy::cast_precision_loss)] // сотни вершин
+        for ring in 0..=rings + 1 {
+            // Кольцо `rings / 2` повторено: верхняя копия — у верхней полусферы, нижняя — у нижней
+            let (sphere_ring, top) = if ring <= rings / 2 {
+                (ring, true)
+            } else {
+                (ring - 1, false)
+            };
+            let theta = sphere_ring as f32 / rings as f32 * std::f32::consts::PI;
+            let lift = if top { half } else { -half };
+            // V по длине поверхности: текстура не растягивается на цилиндре
+            let arc = theta * radius + if top { 0.0 } else { height.max(0.0) };
+            for segment in 0..=segments {
+                let u = segment as f32 / segments as f32;
+                let phi = u * std::f32::consts::TAU;
+                let normal = Vec3::new(
+                    theta.sin() * phi.cos(),
+                    theta.cos(),
+                    -theta.sin() * phi.sin(),
+                );
+                positions.push((normal * radius + Vec3::Y * lift).to_array());
+                normals.push(normal.to_array());
+                uvs.push([u, arc / total.max(1e-6)]);
+            }
+        }
+        let row = segments + 1;
+        let mut indices = Vec::new();
+        for ring in 0..=rings {
+            for segment in 0..segments {
+                let a = ring * row + segment;
+                let b = a + row;
+                indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+            }
+        }
+        Self::from_parts("capsule", positions, normals, uvs, indices)
+    }
+
     fn from_parts(
         name: &str,
         positions: Vec<[f32; 3]>,
@@ -806,6 +853,12 @@ mod tests {
         assert_outward(&sphere);
         assert!((sphere.primitives[0].bounds.max.y - 0.5).abs() < 1e-5);
         assert_outward(&Mesh::plane(2.0));
+        // Капсула: радиус 0.3, цилиндр 1.0 — от −0.8 до 0.8, шире радиуса не бывает
+        let capsule = Mesh::capsule(0.3, 1.0, 16, 7);
+        assert_outward(&capsule);
+        let bounds = capsule.primitives[0].bounds;
+        assert!((bounds.max.y - 0.8).abs() < 1e-5 && (bounds.min.y + 0.8).abs() < 1e-5);
+        assert!((bounds.max.x - 0.3).abs() < 1e-5);
     }
 
     /// АН-15: куб с двумя формами — сдвиги вершин, веса по умолчанию и дорожка весов клипа.

@@ -35,7 +35,8 @@ pub(crate) fn setup(
     server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    if SCENE.get().as_ref() != "ui" {
+    // Те же экраны — в `ui` и в `tactics` (ИГ-16)
+    if !matches!(SCENE.get().as_ref(), "ui" | "tactics") {
         return;
     }
     images.add_named("sandbox://ui/frame", frame(32, 8));
@@ -43,9 +44,12 @@ pub(crate) fn setup(
         UiScreenRoot::new(server.load("ui/battle.screen.ron")),
         Screen::Battle,
     ));
+    // В `tactics` диалог сперва скрыт: на телефоне в портрете он закрывает поле
+    let tactics = SCENE.get().as_ref() == "tactics";
     commands.spawn((
         UiScreenRoot::new(server.load("ui/dialogue.screen.ron")),
         Screen::Dialogue,
+        Visibility(!tactics),
     ));
     commands.spawn((
         UiScreenRoot::new(server.load("ui/menu.screen.ron")),
@@ -122,6 +126,8 @@ pub(crate) fn ui_demo(
                 }
             }
             "menu" => show(&mut screens, Screen::Menu, true),
+            // «Ждать» — к старейшине: диалог (в `tactics` он сперва скрыт)
+            "wait" => show(&mut screens, Screen::Dialogue, true),
             "close_menu" | "continue" | "new_game" => show(&mut screens, Screen::Menu, false),
             "fight" | "retreat" | "bye" => show(&mut screens, Screen::Dialogue, false),
             // Множественное число (ИГ-10): ответ меняется с каждым вопросом
