@@ -81,6 +81,22 @@ pub(crate) struct CameraView {
     pub aspect: f32,
     pub near: f32,
     pub far: f32,
+    /// Орто-камера (ИГ-04): видимая высота, метры; `None` — перспектива.
+    pub ortho_height: Option<f32>,
+}
+
+impl CameraView {
+    /// Проекция камеры между `near` и `far`.
+    pub fn projection(&self, near: f32, far: f32) -> Mat4 {
+        let aspect = self.aspect.max(1e-4);
+        match self.ortho_height {
+            None => camera::perspective(self.fov_y, aspect, near, far),
+            Some(height) => {
+                let (h, w) = (height * 0.5, height * 0.5 * aspect);
+                camera::orthographic(-w, w, -h, h, near, far)
+            }
+        }
+    }
 }
 
 /// Рассчитанные каскады.
@@ -109,15 +125,28 @@ pub(crate) fn split_distances(near: f32, far: f32) -> [f32; CASCADES] {
 }
 
 /// Каскады для камеры и направления солнца (`sun_direction` — куда светит).
+///
+/// Орто (ИГ-04): камера часто стоит далеко, а пиксель на любой глубине одного размера.
+/// Каскады — от ближнего видимого (`visible_depth` — глубины видимого в прошлом кадре) не
+/// дальше `distance`, ступени равные.
 pub(crate) fn compute_cascades(
     camera: &CameraView,
     sun_direction: Vec3,
     distance: f32,
     map_size: u32,
+    visible_depth: Option<(f32, f32)>,
 ) -> Cascades {
-    let near = camera.near.max(0.01);
-    let far = distance.min(camera.far).max(near * 2.0);
-    let splits = split_distances(near, far);
+    let mut near = camera.near.max(0.01);
+    let splits = if camera.ortho_height.is_some() {
+        let (first, last) = visible_depth.unwrap_or((near, near + distance));
+        near = first.max(near);
+        let far = last.min(camera.far).min(near + distance).max(near + 0.1);
+        #[allow(clippy::cast_precision_loss)] // каскадов 4
+        std::array::from_fn(|i| near + (far - near) * (i + 1) as f32 / CASCADES as f32)
+    } else {
+        let far = distance.min(camera.far).max(near * 2.0);
+        split_distances(near, far)
+    };
     let direction = sun_direction.try_normalize().unwrap_or(Vec3::NEG_Y);
     // Поворот «в систему солнца» без сдвига: вид из начала координат вдоль луча.
     // Сдвиг добавим позже, привязав к текселям.
@@ -173,8 +202,7 @@ pub(crate) fn compute_cascades(
 
 /// Восемь углов участка фрустума камеры между глубинами `near` и `far`, в мире.
 fn slice_corners(camera: &CameraView, near: f32, far: f32) -> [Vec3; 8] {
-    let projection = camera::perspective(camera.fov_y, camera.aspect.max(1e-4), near, far);
-    let to_world = camera.world * projection.inverse();
+    let to_world = camera.world * camera.projection(near, far).inverse();
     let mut corners = [Vec3::ZERO; 8];
     for (i, corner) in corners.iter_mut().enumerate() {
         // Углы куба NDC: x, y ∈ {−1, 1}, z ∈ {0, 1} (глубина wgpu)
@@ -269,7 +297,52 @@ mod tests {
             aspect: 16.0 / 9.0,
             near: 0.1,
             far: 500.0,
+            ortho_height: None,
         }
+    }
+
+    /// Орто-камера в 60 м от сцены: каскады начинаются у видимого, а не у камеры, и каждый
+    /// участок целиком в своей карте.
+    #[test]
+    fn ortho_cascades_cover_visible_depth() {
+        let camera = CameraView {
+            world: camera::look_at(Vec3::new(40.0, 40.0, 40.0), Vec3::ZERO, Vec3::Y).inverse(),
+            ortho_height: Some(20.0),
+            ..test_camera()
+        };
+        let visible = (55.0, 85.0);
+        let cascades = compute_cascades(
+            &camera,
+            Vec3::new(-0.4, -1.0, -0.3),
+            40.0,
+            2048,
+            Some(visible),
+        );
+        assert!(
+            (cascades.splits[CASCADES - 1] - 85.0).abs() < 1e-3,
+            "{:?}",
+            cascades.splits
+        );
+        assert!(
+            (cascades.splits[0] - 62.5).abs() < 1e-3,
+            "равные ступени: {:?}",
+            cascades.splits
+        );
+        let mut near = 55.0;
+        for i in 0..CASCADES {
+            for corner in slice_corners(&camera, near, cascades.splits[i]) {
+                let clip = cascades.view_proj[i] * corner.extend(1.0);
+                let ndc = clip.xyz() / clip.w;
+                assert!(
+                    ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z),
+                    "каскад {i}: угол {corner} → {ndc}"
+                );
+            }
+            near = cascades.splits[i];
+        }
+        // Не дальше дистанции теней от первого видимого
+        let deep = compute_cascades(&camera, Vec3::NEG_Y, 40.0, 2048, Some((10.0, 500.0)));
+        assert!((deep.splits[CASCADES - 1] - 50.0).abs() < 1e-3);
     }
 
     #[test]
@@ -284,7 +357,7 @@ mod tests {
     #[test]
     fn slices_fit_their_cascade() {
         let camera = test_camera();
-        let cascades = compute_cascades(&camera, Vec3::new(-0.4, -1.0, -0.3), 40.0, 2048);
+        let cascades = compute_cascades(&camera, Vec3::new(-0.4, -1.0, -0.3), 40.0, 2048, None);
         let mut near = camera.near;
         for i in 0..CASCADES {
             for corner in slice_corners(&camera, near, cascades.splits[i]) {
@@ -304,9 +377,9 @@ mod tests {
     fn cascades_move_in_whole_texels() {
         let mut camera = test_camera();
         let sun = Vec3::new(-0.4, -1.0, -0.3);
-        let a = compute_cascades(&camera, sun, 40.0, 2048);
+        let a = compute_cascades(&camera, sun, 40.0, 2048, None);
         camera.world = Mat4::from_translation(Vec3::new(0.013, 0.0, 0.007)) * camera.world;
-        let b = compute_cascades(&camera, sun, 40.0, 2048);
+        let b = compute_cascades(&camera, sun, 40.0, 2048, None);
         for i in 0..CASCADES {
             // Начало координат в пикселях карты: разница должна быть целой
             let pa = a.view_proj[i].project_point3(Vec3::ZERO);

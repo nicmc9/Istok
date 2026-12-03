@@ -161,13 +161,28 @@ impl FitAxis {
     }
 }
 
-/// Перспективная камера. Смотрит вдоль −Z своего `Transform`.
+/// Проекция 3D-камеры (ИГ-04).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
+#[reflect(Default)]
+pub enum Projection {
+    /// Даль меньше — угол обзора `Camera::fov`.
+    #[default]
+    Perspective,
+    /// Без перспективы: размер не зависит от расстояния (тактика, карта, изометрия). `size` —
+    /// сколько метров видно по стороне `Camera::fit`. Камера отодвигается назад как угодно —
+    /// важен только её поворот и `near`/`far`.
+    Orthographic { size: f32 },
+}
+
+/// 3D-камера: перспектива или орто ([`Projection`]). Смотрит вдоль −Z своего `Transform`.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
 #[reflect(Component, Default)]
 #[require(Transform)]
 pub struct Camera {
     /// Угол обзора, радианы. По какой стороне — [`Self::fit`].
     pub fov: f32,
+    #[reflect(default)]
+    pub projection: Projection,
     /// По умолчанию по меньшей стороне: в портрете на телефоне сцена не уходит за края.
     #[reflect(default)]
     pub fit: FitAxis,
@@ -181,6 +196,7 @@ impl Default for Camera {
     fn default() -> Self {
         Self {
             fov: 50f32.to_radians(),
+            projection: Projection::Perspective,
             fit: FitAxis::default(),
             near: 0.05,
             far: 2000.0,
@@ -195,8 +211,24 @@ impl Camera {
         self.fit.fov_y(self.fov, aspect)
     }
 
+    /// Видимая высота орто-камеры при `aspect`; у перспективной — `None`.
+    pub fn ortho_height(&self, aspect: f32) -> Option<f32> {
+        match self.projection {
+            Projection::Perspective => None,
+            Projection::Orthographic { size } => Some(self.fit.height(size.max(1e-4), aspect)),
+        }
+    }
+
+    /// Матрица проекции при `aspect` (ширина / высота).
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        camera::perspective(self.fov_y(aspect), aspect.max(1e-4), self.near, self.far)
+        let aspect = aspect.max(1e-4);
+        match self.ortho_height(aspect) {
+            None => camera::perspective(self.fov_y(aspect), aspect, self.near, self.far),
+            Some(height) => {
+                let (h, w) = (height * 0.5, height * 0.5 * aspect);
+                camera::orthographic(-w, w, -h, h, self.near, self.far)
+            }
+        }
     }
 
     /// «Проекция × вид» для кадра `viewport` (пиксели) и мировой матрицы камеры.
@@ -433,6 +465,28 @@ mod tests {
             .world_to_screen(Vec3::new(0.0, 1.0, 0.0), viewport, &world)
             .unwrap();
         assert!(up.y < 300.0);
+        // В орто то же: луч через пиксель точки попадает в неё, лучи параллельны
+        let ortho = Camera {
+            projection: Projection::Orthographic { size: 10.0 },
+            ..Camera::default()
+        };
+        for point in [Vec3::new(1.0, 0.5, -1.0), Vec3::new(-2.0, -1.0, 1.5)] {
+            let pixel = ortho.world_to_screen(point, viewport, &world).unwrap();
+            let ray = ortho.ray(pixel, viewport, &world);
+            let t = (point - ray.origin).dot(ray.direction);
+            assert!(
+                ray.at(t).abs_diff_eq(point, 1e-3),
+                "орто: {point} → {pixel}"
+            );
+        }
+        let a = ortho.ray(Vec2::new(10.0, 10.0), viewport, &world);
+        let b = ortho.ray(Vec2::new(700.0, 500.0), viewport, &world);
+        assert!(
+            a.direction.abs_diff_eq(b.direction, 1e-4),
+            "лучи орто параллельны"
+        );
+        // Видимая высота — size по меньшей стороне (fit Shorter, 800×600 — по высоте)
+        assert!((ortho.ortho_height(800.0 / 600.0).unwrap() - 10.0).abs() < 1e-5);
         // За камерой — не на экране
         assert_eq!(
             camera.world_to_screen(Vec3::new(4.0, 6.0, 16.0), viewport, &world),

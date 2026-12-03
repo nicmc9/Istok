@@ -8,7 +8,7 @@ struct ParticleUniform {
     view_proj: mat4x4<f32>,
     right: vec4<f32>,
     up: vec4<f32>,
-    // xyz — позиция камеры (вертикальные и вдоль скорости поворачиваются к ней)
+    // xyz — позиция камеры (вертикальные и вдоль скорости поворачиваются к ней); w = 1 — орто
     eye: vec4<f32>,
     // x = 1 — кодировать sRGB в шейдере (цель без sRGB-вида и без HDR)
     extra: vec4<f32>,
@@ -56,7 +56,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Instance) -> VertexOutput {
     var up = particle.up.xyz;
     var height = size;
     let mode = u32(inst.axis.w + 0.5);
-    let to_eye = particle.eye.xyz - center;
+    // В орто к камере — против взгляда, одинаково для всех частиц
+    let to_eye = select(particle.eye.xyz - center, cross(particle.right.xyz, particle.up.xyz), particle.eye.w > 0.5);
     if (mode == 1u) {
         // Стоит по миру: вверх — Y, вбок — поперёк взгляда
         up = vec3<f32>(0.0, 1.0, 0.0);

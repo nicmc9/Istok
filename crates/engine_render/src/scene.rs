@@ -447,6 +447,9 @@ pub(crate) struct SceneRenderer {
     shadows: ShadowResources,
     /// Каскады этого кадра; `None` — теней нет (выключены или нет солнца).
     cascades: Option<Cascades>,
+    /// Глубины видимого (ближнее, дальнее) вдоль взгляда в прошлом кадре: по ним каскады
+    /// орто-камеры (ИГ-04).
+    visible_depth: Option<(f32, f32)>,
     shadow_debug: bool,
     /// Локальные источники кадра и их слои теней.
     lights: LightSelection,
@@ -556,12 +559,18 @@ fn frame_camera(snapshot: &FrameSnapshot, aspect: f32, alpha: f32) -> CameraView
         aspect,
         near: camera.map_or(0.05, |c| c.near),
         far: camera.map_or(1000.0, |c| c.far),
+        ortho_height: camera.and_then(|c| match c.projection {
+            engine_scene::Projection::Perspective => None,
+            engine_scene::Projection::Orthographic { size } => {
+                Some(c.fit.height(size.max(1e-4), aspect))
+            }
+        }),
     }
 }
 
 impl CameraView {
     fn view_proj(&self) -> Mat4 {
-        camera::perspective(self.fov_y, self.aspect, self.near, self.far) * self.world.inverse()
+        self.projection(self.near, self.far) * self.world.inverse()
     }
 
     fn position(&self) -> Vec3 {
@@ -677,6 +686,7 @@ impl SceneRenderer {
             entries: Vec::new(),
             shadows,
             cascades: None,
+            visible_depth: None,
             shadow_debug: false,
             lights: LightSelection::default(),
             line_pipeline,
@@ -899,6 +909,9 @@ impl SceneRenderer {
 
         self.prepare_shadows(device, queue, snapshot, &camera, &view_proj);
         self.cull_and_collect(snapshot, alpha, &view_proj, camera_position, &mut stats);
+        self.visible_depth = camera
+            .ortho_height
+            .and_then(|height| self.ortho_depth_range(&camera, height));
         self.build_batches(snapshot);
         stats.skin_compute = self.assign_skin_compute(snapshot);
         self.upload_instances(device, queue);
@@ -984,7 +997,13 @@ impl SceneRenderer {
             .sun
             .filter(|sun| sun.shadows && settings.enabled)
             .map(|sun| {
-                crate::shadows::compute_cascades(camera, sun.direction, settings.distance, sun_size)
+                crate::shadows::compute_cascades(
+                    camera,
+                    sun.direction,
+                    settings.distance,
+                    sun_size,
+                    self.visible_depth,
+                )
             });
         self.lights = crate::lights::select_lights(
             &snapshot.lights.local,
@@ -1077,6 +1096,44 @@ impl SceneRenderer {
     }
 
     /// Отсечение по фрустуму. Матрицы экземпляров собирает [`Self::build_batches`].
+    /// Орто (ИГ-04): глубины того, что видно, — сетка лучей 8×8 через кадр, у каждого
+    /// ближайшее попадание в рамку видимого объекта. Рамки целиком не годятся: пол на 160 м
+    /// растянул бы каскады на всю свою длину, и тени стали бы мыльными.
+    fn ortho_depth_range(&self, camera: &CameraView, height: f32) -> Option<(f32, f32)> {
+        const GRID: usize = 8;
+        let forward = camera.forward();
+        let (half_h, half_w) = (height * 0.5, height * 0.5 * camera.aspect);
+        let mut range: Option<(f32, f32)> = None;
+        for iy in 0..=GRID {
+            for ix in 0..=GRID {
+                #[allow(clippy::cast_precision_loss)]
+                let (u, v) = (
+                    ix as f32 / GRID as f32 * 2.0 - 1.0,
+                    iy as f32 / GRID as f32 * 2.0 - 1.0,
+                );
+                let origin = camera
+                    .world
+                    .transform_point3(Vec3::new(u * half_w, v * half_h, 0.0));
+                let ray = engine_math::Ray::new(origin, forward);
+                let nearest = self
+                    .entries
+                    .iter()
+                    .filter(|e| e.in_view)
+                    .filter_map(|e| ray.intersect_aabb(&e.bounds))
+                    .reduce(f32::min);
+                if let Some(depth) = nearest {
+                    range =
+                        Some(range.map_or((depth, depth), |(a, b)| (a.min(depth), b.max(depth))));
+                }
+            }
+        }
+        // Запас: между лучами и под ними (тени падают и за видимый край)
+        range.map(|(near, far)| {
+            let pad = (far - near).max(1.0) * 0.15;
+            (near - pad, far + pad)
+        })
+    }
+
     fn cull_and_collect(
         &mut self,
         snapshot: &FrameSnapshot,
@@ -1703,7 +1760,10 @@ impl SceneRenderer {
         });
         FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            camera_position: camera_position.extend(1.0).to_array(),
+            // w > 0 — орто-камера и её видимая высота (ИГ-04): взгляд один на весь кадр
+            camera_position: camera_position
+                .extend(camera.ortho_height.unwrap_or(0.0))
+                .to_array(),
             ambient: [lights.ambient[0], lights.ambient[1], lights.ambient[2], 0.0],
             sun_direction,
             sun_color,

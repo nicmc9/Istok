@@ -222,7 +222,14 @@ impl ParticleRenderer {
             view_proj: camera_view_proj(snapshot, size, alpha).to_cols_array_2d(),
             right: axis(world.x_axis.truncate(), Vec3::X),
             up: axis(world.y_axis.truncate(), Vec3::Y),
-            eye: world.w_axis.to_array(),
+            // w = 1 — орто-камера (ИГ-04): к камере — против взгляда, одинаково для всех
+            eye: world
+                .w_axis
+                .truncate()
+                .extend(f32::from(u8::from(snapshot.camera.as_ref().is_some_and(
+                    |c| matches!(c.projection, engine_scene::Projection::Orthographic { .. }),
+                ))))
+                .to_array(),
             extra: [if self.encode { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));

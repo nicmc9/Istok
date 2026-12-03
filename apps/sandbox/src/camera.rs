@@ -3,6 +3,10 @@
 //! - тачпад: два пальца — вращение, щипок — зум;
 //! - сенсорный экран: палец — вращение, щипок — зум;
 //! - клавиши Q/E — зум.
+//!
+//! Орто-камера (ИГ-04, `camera ortho`): зум меняет размер вида так, что кадр тот же, что у
+//! перспективы на этом расстоянии, а сама камера отходит далеко назад — ничто не режется
+//! ближней плоскостью.
 
 use engine::math::{Quat, Vec3};
 use engine::prelude::*;
@@ -27,16 +31,19 @@ impl OrbitCamera {
     }
 }
 
+/// Насколько орто-камера отходит назад: сцена целиком перед ближней плоскостью.
+const ORTHO_BACK: f32 = 300.0;
+
 pub fn orbit_camera(
     input: Res<Input>,
     ui: Res<Ui>,
     time: Res<Time>,
-    mut cameras: Query<(&mut OrbitCamera, &mut Transform)>,
+    mut cameras: Query<(&mut OrbitCamera, &mut Transform, Option<&mut Camera>)>,
 ) {
     const ROTATE: f32 = 0.006;
     // Мышь над отладочным интерфейсом — камеру не трогаем
     let pointer_free = !ui.wants_pointer();
-    for (mut orbit, mut transform) in &mut cameras {
+    for (mut orbit, mut transform, camera) in &mut cameras {
         let mut rotate = engine::math::Vec2::ZERO;
         if pointer_free && input.button_down(MouseButton::Left) {
             rotate += input.cursor_delta();
@@ -73,7 +80,18 @@ pub fn orbit_camera(
         orbit.distance = (orbit.distance * (1.0 - zoom)).clamp(0.3, 200.0);
 
         let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
-        transform.translation = orbit.target + rotation * Vec3::new(0.0, 0.0, orbit.distance);
+        let mut back = orbit.distance;
+        if let Some(mut camera) = camera
+            && let engine::scene::Projection::Orthographic { size } = camera.projection
+        {
+            // Тот же кадр, что у перспективы на этом расстоянии
+            let wanted = 2.0 * orbit.distance * (camera.fov * 0.5).tan();
+            if (wanted - size).abs() > 1e-4 {
+                camera.projection = engine::scene::Projection::Orthographic { size: wanted };
+            }
+            back = orbit.distance + ORTHO_BACK;
+        }
+        transform.translation = orbit.target + rotation * Vec3::new(0.0, 0.0, back);
         transform.rotation = rotation;
     }
 }
@@ -83,9 +101,28 @@ pub fn orbit_camera(
 pub fn camera_command() -> ConsoleCommand {
     ConsoleCommand::new(
         "camera",
-        "Угол орбитальной камеры: поворот и наклон в градусах, расстояние в метрах",
+        "Орбитальная камера: поворот и наклон в градусах, расстояние в метрах; ortho | persp — проекция",
         |world, args| {
             let number = |v: &String| v.parse::<f32>().map_err(|_| format!("«{v}» — не число"));
+            // Перспектива ↔ орто на лету (ИГ-04); размер вида — по расстоянию орбиты
+            if let Some(mode) = args.first().filter(|a| *a == "ortho" || *a == "persp") {
+                let mut cameras = world.query::<&mut Camera>();
+                for mut camera in cameras.iter_mut(world) {
+                    camera.projection = if mode == "ortho" {
+                        engine::scene::Projection::Orthographic { size: 10.0 }
+                    } else {
+                        engine::scene::Projection::Perspective
+                    };
+                }
+                if let Some(distance) = args.get(1) {
+                    let distance = number(distance)?;
+                    let mut orbits = world.query::<&mut OrbitCamera>();
+                    for mut orbit in orbits.iter_mut(world) {
+                        orbit.distance = distance;
+                    }
+                }
+                return Ok(format!("камера: {}", if mode == "ortho" { "орто" } else { "перспектива" }));
+            }
             let (yaw, pitch, distance) = match args {
                 [yaw, pitch] => (number(yaw)?, number(pitch)?, None),
                 [yaw, pitch, distance] => (number(yaw)?, number(pitch)?, Some(number(distance)?)),
@@ -102,5 +139,5 @@ pub fn camera_command() -> ConsoleCommand {
             Ok(format!("камера: {yaw}°, {pitch}°"))
         },
     )
-    .with_usage("camera <yaw> <pitch> [distance]")
+    .with_usage("camera <yaw> <pitch> [distance] | camera ortho|persp [distance]")
 }

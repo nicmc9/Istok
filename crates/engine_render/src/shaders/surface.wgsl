@@ -140,9 +140,11 @@ fn sun_shadow(world_position: vec3<f32>, geometric_n: vec3<f32>) -> f32 {
         }
     }
     lit /= 9.0;
-    // Плавно гасим тень у дальней границы последнего каскада
+    // Плавно гасим тень у дальней границы последнего каскада — на трети его длины, а не
+    // долей расстояния от камеры: орто-камера стоит в сотнях метров (ИГ-04)
     let far = frame.cascade_splits[3];
-    return mix(lit, 1.0, smoothstep(far * 0.85, far, depth));
+    let fade = (far - frame.cascade_splits[2]) * 0.3;
+    return mix(lit, 1.0, smoothstep(far - fade, far, depth));
 }
 
 // Тень локального источника: 1 — освещено. `from_light` — вектор от источника к точке.
@@ -247,7 +249,12 @@ fn read_surface(in: VertexOutput, front: bool) -> Surface {
     var s: Surface;
     s.n = n;
     s.geometric_n = geometric_n;
-    s.v = normalize(frame.camera_position.xyz - in.world_position);
+    // К камере. У орто (w > 0) взгляд один на весь кадр — блик и ободок не «плывут» по экрану
+    s.v = select(
+        normalize(frame.camera_position.xyz - in.world_position),
+        -frame.camera_forward.xyz,
+        frame.camera_position.w > 0.0,
+    );
     // Подсветка (ИГ-07): цвет тянется к тинту, свечение добавляется к собственному — без
     // нового материала, в любом стиле
     s.albedo = mix(base.rgb, in.tint.rgb, in.tint.a);

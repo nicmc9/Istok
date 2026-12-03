@@ -68,6 +68,8 @@ pub(crate) struct CameraSnapshot {
     /// соотношения сторон цели, его знает только рендер.
     pub fov: f32,
     pub fit: engine_scene::FitAxis,
+    /// Перспектива или орто (ИГ-04).
+    pub projection: engine_scene::Projection,
     pub near: f32,
     pub far: f32,
 }

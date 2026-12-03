@@ -401,6 +401,45 @@ fn golden_overlays() {
     compare("overlays", &shot);
 }
 
+/// ИГ-04: орто-камера в 100 м от сцены — тень куба на полу на месте (каскады от видимого,
+/// а не от камеры), блик не «плывёт». Свой эталон.
+#[test]
+fn golden_ortho_shadow() {
+    let Some(mut app) = scene_app("models/khronos/BoxTextured/BoxTextured.glb") else {
+        return;
+    };
+    let world = app.world_mut();
+    let plane = world
+        .resource_mut::<engine_assets::Assets<engine_assets::formats::Mesh>>()
+        .add(engine_assets::formats::Mesh::plane(6.0));
+    world.spawn((
+        engine_scene::Mesh3d {
+            mesh: plane,
+            materials: vec![None],
+        },
+        Transform::from_xyz(0.0, -0.5, 0.0),
+    ));
+    let (camera, _) = world
+        .query::<(engine_ecs::prelude::Entity, &Camera)>()
+        .single(world)
+        .unwrap();
+    // Сбоку от солнца: тень куба (к −X, −Z) видна
+    let eye = Vec3::new(-1.2, 1.6, 0.5).normalize() * 100.0;
+    world.entity_mut(camera).insert((
+        Camera {
+            projection: engine_scene::Projection::Orthographic { size: 3.0 },
+            ..Camera::default()
+        },
+        Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    // Каскады орто берутся по видимому в прошлом кадре — пара кадров
+    for _ in 0..4 {
+        app.update();
+    }
+    let shot = screenshot(&mut app);
+    compare("ortho_shadow", &shot);
+}
+
 #[test]
 fn golden_box_textured() {
     if let Some(shot) = render_scene("models/khronos/BoxTextured/BoxTextured.glb") {

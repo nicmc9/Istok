@@ -114,12 +114,18 @@ pub(crate) fn interval_for(distance: f32, near: f32) -> u8 {
     }
 }
 
-/// Конус обзора камеры: вершина, ось и косинус половины угла по длинной стороне экрана.
+/// Обзор камеры: конус (вершина, ось, половина угла по длинной стороне экрана) или, у орто,
+/// коробка (ИГ-04).
 #[derive(Debug, Clone, Copy)]
 struct View {
     eye: Vec3,
     forward: Vec3,
     half_angle: f32,
+    /// Орто: поворот камеры и половина видимой высоты.
+    ortho: Option<(engine_math::Quat, f32)>,
+    /// Орто: расстояние, на котором перспектива с тем же углом видит ту же высоту, — им
+    /// меряется LOD (размер на экране зависит от высоты вида, а не от удаления).
+    ortho_distance: f32,
 }
 
 impl View {
@@ -127,16 +133,39 @@ impl View {
         let (_, rotation, eye) = global.0.to_scale_rotation_translation();
         let half_short = camera.fov * 0.5;
         let half_angle = (half_short.tan() * WIDEST_ASPECT).atan();
+        let ortho = match camera.projection {
+            crate::Projection::Perspective => None,
+            // Видимая высота по меньшей стороне — с запасом на любой экран
+            crate::Projection::Orthographic { size } => Some((rotation, size.max(1e-3) * 0.5)),
+        };
+        let ortho_distance = ortho.map_or(0.0, |(_, half)| half / half_short.tan().max(1e-3));
         Self {
             eye,
             forward: (rotation * -Vec3::Z).normalize_or(-Vec3::Z),
             half_angle,
+            ortho,
+            ortho_distance,
         }
     }
 
-    /// Сфера `RADIUS` вокруг точки задевает конус.
+    /// Расстояние для LOD.
+    fn distance(&self, point: Vec3) -> f32 {
+        if self.ortho.is_some() {
+            self.ortho_distance
+        } else {
+            point.distance(self.eye)
+        }
+    }
+
+    /// Сфера `RADIUS` вокруг точки задевает конус (у орто — коробку).
     fn sees(&self, point: Vec3) -> bool {
         let to = point - self.eye;
+        if let Some((rotation, half)) = self.ortho {
+            let local = rotation.inverse() * to;
+            return local.z <= RADIUS
+                && local.y.abs() <= half * WIDEST_ASPECT + RADIUS
+                && local.x.abs() <= half * WIDEST_ASPECT + RADIUS;
+        }
         let distance = to.length();
         if distance <= RADIUS {
             return true;
@@ -173,7 +202,7 @@ pub(crate) fn plan_lod(
             continue;
         };
         let point = global.translation();
-        lod.distance = point.distance(view.eye);
+        lod.distance = view.distance(point);
         lod.interval = interval_for(lod.distance, near);
         // С root motion персонаж двигается сам: без позы он бы встал, поэтому «видим»
         lod.visible = view.sees(point) || has_root;
@@ -212,6 +241,30 @@ mod tests {
             interval_for(100.0, 0.0),
             1,
             "0 — LOD по расстоянию выключен"
+        );
+    }
+
+    /// Орто: видно коробку вида на любой глубине впереди; LOD — по высоте вида, не по удалению.
+    #[test]
+    fn ortho_view_is_a_box() {
+        let camera = Camera {
+            projection: crate::Projection::Orthographic { size: 20.0 },
+            ..Camera::default()
+        };
+        let global = GlobalTransform(engine_math::Mat4::IDENTITY);
+        let view = View::new(&camera, &global);
+        assert!(view.sees(Vec3::new(0.0, 0.0, -500.0)), "далеко впереди");
+        assert!(
+            view.sees(Vec3::new(15.0, 0.0, -50.0)),
+            "сбоку в широком экране"
+        );
+        assert!(!view.sees(Vec3::new(60.0, 0.0, -50.0)), "за краем коробки");
+        assert!(!view.sees(Vec3::new(0.0, 0.0, 50.0)), "сзади");
+        let near = view.distance(Vec3::new(0.0, 0.0, -10.0));
+        let far = view.distance(Vec3::new(0.0, 0.0, -1000.0));
+        assert!(
+            (near - far).abs() < 1e-6 && near > 15.0 && near < 30.0,
+            "{near}"
         );
     }
 

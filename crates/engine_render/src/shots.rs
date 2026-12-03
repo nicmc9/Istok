@@ -58,6 +58,7 @@ pub fn request_shot(world: &mut World, name: &str) -> Result<ScreenshotReceiver,
         curr: matrix,
         fov: shot.fov,
         fit: FitAxis::Shorter,
+        projection: engine_scene::Projection::Perspective,
         near,
         far,
     };

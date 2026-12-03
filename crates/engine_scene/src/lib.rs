@@ -47,7 +47,7 @@ pub use animator::Animator;
 pub use blend_space::BlendSpace;
 pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, MorphWeights,
-    PointLight, Shot, SpotLight, Transform, TransformTreeChanged, Visibility,
+    PointLight, Projection, Shot, SpotLight, Transform, TransformTreeChanged, Visibility,
 };
 pub use fx::Decal;
 pub use gltf_scene::{SceneRoot, SceneSpawned, SkinnedMesh};
@@ -83,6 +83,7 @@ impl Plugin for ScenePlugin {
             .register_type::<Camera>()
             .register_type::<Shot>()
             .register_type::<FitAxis>()
+            .register_type::<Projection>()
             .register_type::<DirectionalLight>()
             .register_type::<PointLight>()
             .register_type::<SpotLight>()

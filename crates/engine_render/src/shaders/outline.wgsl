@@ -24,10 +24,16 @@ fn expand(world: vec4<f32>, world_normal: vec3<f32>, outline: vec4<f32>) -> Outl
     }
     // Оболочку отодвигаем от камеры на две свои толщины: иначе в вогнутых местах
     // (рука у тела) тыльные грани оболочки вылезают поверх лицевых соседей тёмными пятнами
-    let to_point = world.xyz - frame.camera_position.xyz;
+    let ortho = frame.camera_position.w > 0.0;
+    let to_point = select(
+        normalize(world.xyz - frame.camera_position.xyz),
+        frame.camera_forward.xyz,
+        ortho,
+    );
     let w0 = (frame.view_proj * world).w;
-    let pixel = 2.0 * w0 / frame.screen.y; // приблизительный размер пикселя в метрах (FOV ~ 1)
-    let pushed = vec4<f32>(world.xyz + normalize(to_point) * pixel * outline.w * 2.0, 1.0);
+    // Размер пикселя в метрах: в перспективе ~ 2w/высота (FOV ~ 1), в орто — высота вида / высота
+    let pixel = select(2.0 * w0, frame.camera_position.w, ortho) / frame.screen.y;
+    let pushed = vec4<f32>(world.xyz + to_point * pixel * outline.w * 2.0, 1.0);
     let clip = frame.view_proj * pushed;
     // Направление нормали на экране; сдвиг в NDC (−1..1, отсюда ×2), умноженный на w —
     // после перспективного деления толщина одна и та же на любом расстоянии

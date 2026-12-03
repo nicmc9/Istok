@@ -343,6 +343,7 @@ pub(crate) fn extract_frame(
                 curr,
                 fov: camera.fov,
                 fit: camera.fit,
+                projection: camera.projection,
                 near: camera.near,
                 far: camera.far,
             }
