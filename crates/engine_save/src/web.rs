@@ -157,7 +157,12 @@ impl Saves {
                 store.get_all_keys()
             })
             .await?;
-            let values = run(&db, IdbTransactionMode::Readonly, |store| store.get_all()).await?;
+            let values = run(
+                &db,
+                IdbTransactionMode::Readonly,
+                web_sys::IdbObjectStore::get_all,
+            )
+            .await?;
             let (keys, values) = (Array::from(&keys), Array::from(&values));
             let mut slots = Vec::new();
             for (key, value) in keys.iter().zip(values.iter()) {
