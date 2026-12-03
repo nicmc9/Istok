@@ -33,6 +33,8 @@ pub use engine_2d as twod;
 /// Мост для агентов (ИГ-17): `BridgePlugin`, CVar `dev.bridge`. Feature `bridge`.
 #[cfg(feature = "bridge")]
 pub use engine_bridge as bridge;
+/// Управление камерой (ИГ-12): `CameraRig` — орбита, панорама, зум, следование, перелёт, тряска.
+pub use engine_camera as camera;
 /// Выбор объектов лучом из камеры (ИГ-05): `Pickable`, `Picked`, `Picking`.
 pub use engine_pick as pick;
 pub use engine_render as render;
@@ -69,6 +71,7 @@ pub mod prelude {
     pub use engine_assets::{
         AssetAppExt, AssetEvent, AssetPlugin, AssetServer, AssetStatus, Assets, Handle,
     };
+    pub use engine_camera::{CameraPlugin, CameraRig};
     pub use engine_console::{
         CommandResult, Console, ConsoleAppExt, ConsoleCommand, ConsolePlugin,
     };

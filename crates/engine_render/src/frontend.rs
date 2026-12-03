@@ -346,45 +346,58 @@ impl Plugin for RenderPlugin {
                 server.register_embedded(&format!("engine://{name}"), source.as_bytes());
             }
         }
-        app.add_message::<RenderEvent>();
-        app.register_type::<ClearColor>()
-            // Оформление моделей (ИГ-03, ИГ-07) — видно мосту и пишется в сцену
-            .register_type::<crate::style::Outline>()
-            .register_type::<crate::Highlight>()
-            .init_resource::<ClearColor>()
-            .init_resource::<RenderStats>()
-            .init_resource::<crate::DebugDraw>()
-            .init_resource::<crate::Ui>()
-            .add_systems(Stage::PreUpdate, crate::ui::ui_begin)
-            // Экранные стик и кнопки (Б-04) — слоем egui поверх кадра
-            .add_systems(Stage::Update, crate::touch::draw_touch_controls)
-            .add_systems(Stage::PostUpdate, crate::debug_draw::builtin_debug_draw)
-            // Вспышки подсветки (ИГ-07) гаснут по времени кадра
-            .add_systems(Stage::PostUpdate, crate::highlight::fade_flashes)
-            .add_systems(Stage::First, (receive_render_events, update_stats).chain())
-            .add_systems(Stage::Startup, load_engine_shaders)
-            .add_systems(
-                Stage::Extract,
-                (
-                    crate::ui::ui_end,
-                    crate::extract::sync_assets,
-                    sync_shaders,
-                    crate::text::extract_text,
-                    crate::game_ui::extract_game_ui,
-                    crate::sprites::extract_sprites,
-                    crate::decals::extract_decals,
-                    crate::overlays::extract_overlays,
-                    crate::particles::extract_particles,
-                    crate::style::extract_style,
-                    crate::extract::extract_frame,
-                )
-                    .chain(),
-            )
-            .add_systems(Stage::Last, (render_inline, save_screenshot))
-            .add_lifecycle_hook(|world, event| {
-                world.non_send_mut::<RenderFrontend>().on_lifecycle(event);
-            });
+        add_frame_systems(app);
     }
+}
+
+/// Типы, ресурсы и системы рендера на стороне логики: ввод egui, сбор кадра по стадиям.
+fn add_frame_systems(app: &mut App) {
+    app.add_message::<RenderEvent>();
+    app.register_type::<ClearColor>()
+        // Оформление моделей (ИГ-03, ИГ-07) — видно мосту и пишется в сцену
+        .register_type::<crate::style::Outline>()
+        .register_type::<crate::Highlight>()
+        .init_resource::<ClearColor>()
+        .init_resource::<RenderStats>()
+        .init_resource::<crate::DebugDraw>()
+        .init_resource::<crate::Ui>()
+        // egui захватывает ввод игры, как игровой интерфейс (ИГ-12)
+        .add_systems(
+            Stage::PreUpdate,
+            (
+                crate::ui::ui_begin,
+                crate::ui::block_input_for_ui.in_set(engine_input::PointerSystems),
+            )
+                .chain(),
+        )
+        // Экранные стик и кнопки (Б-04) — слоем egui поверх кадра
+        .add_systems(Stage::Update, crate::touch::draw_touch_controls)
+        .add_systems(Stage::PostUpdate, crate::debug_draw::builtin_debug_draw)
+        // Вспышки подсветки (ИГ-07) гаснут по времени кадра
+        .add_systems(Stage::PostUpdate, crate::highlight::fade_flashes)
+        .add_systems(Stage::First, (receive_render_events, update_stats).chain())
+        .add_systems(Stage::Startup, load_engine_shaders)
+        .add_systems(
+            Stage::Extract,
+            (
+                crate::ui::ui_end,
+                crate::extract::sync_assets,
+                sync_shaders,
+                crate::text::extract_text,
+                crate::game_ui::extract_game_ui,
+                crate::sprites::extract_sprites,
+                crate::decals::extract_decals,
+                crate::overlays::extract_overlays,
+                crate::particles::extract_particles,
+                crate::style::extract_style,
+                crate::extract::extract_frame,
+            )
+                .chain(),
+        )
+        .add_systems(Stage::Last, (render_inline, save_screenshot))
+        .add_lifecycle_hook(|world, event| {
+            world.non_send_mut::<RenderFrontend>().on_lifecycle(event);
+        });
 }
 
 #[cfg(not(target_arch = "wasm32"))]

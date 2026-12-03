@@ -1093,6 +1093,7 @@ dependencies = [
  "engine_audio",
  "engine_audio_kira",
  "engine_bridge",
+ "engine_camera",
  "engine_console",
  "engine_core",
  "engine_debug",
@@ -1187,6 +1188,18 @@ dependencies = [
  "engine_serialize",
  "serde",
  "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "engine_camera"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_ecs",
+ "engine_input",
+ "engine_math",
+ "engine_scene",
  "tracing",
 ]
 

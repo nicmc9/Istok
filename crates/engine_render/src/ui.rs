@@ -229,6 +229,20 @@ pub(crate) fn ui_end(
     };
 }
 
+/// Указатель над окном egui или фокус в его поле — ввод игры занят (ИГ-12).
+pub(crate) fn block_input_for_ui(ui: Res<Ui>, input: Option<ResMut<engine_input::Input>>) {
+    // Без `InputPlugin` (тесты рендера) захватывать нечего
+    let Some(mut input) = input else {
+        return;
+    };
+    if ui.wants_pointer() {
+        input.block_pointer();
+    }
+    if ui.wants_keyboard() {
+        input.block_keyboard();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

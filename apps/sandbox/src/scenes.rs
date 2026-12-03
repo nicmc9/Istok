@@ -13,7 +13,7 @@ use engine::scene::{
     HumanBone, Humanoid, Ik, IkGoal, LayerBlend, SkeletonBones, retarget,
 };
 
-use crate::camera::OrbitCamera;
+use engine::camera::CameraRig;
 
 pub static SCENE: CVar<CVarString> = CVar::new(
     "sandbox.scene",
@@ -206,7 +206,7 @@ fn spawn_camera_and_light(
     commands.spawn((
         Camera::default(),
         {
-            let mut orbit = OrbitCamera::new(target, distance);
+            let mut orbit = CameraRig::new(target, distance);
             // В `fx` камера смотрит круче вниз, иначе пятно на полу схлопывается в полоску.
             if scene == "fx" {
                 orbit.pitch = -0.55;
@@ -988,10 +988,7 @@ pub fn toggle_ik(
 }
 
 /// Цель взгляда — камера.
-pub fn look_at_camera(
-    cameras: Query<&GlobalTransform, With<OrbitCamera>>,
-    mut iks: Query<&mut Ik>,
-) {
+pub fn look_at_camera(cameras: Query<&GlobalTransform, With<CameraRig>>, mut iks: Query<&mut Ik>) {
     let Some(camera) = cameras.iter().next() else {
         return;
     };

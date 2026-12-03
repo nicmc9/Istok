@@ -129,6 +129,11 @@ impl Actions {
         self
     }
 
+    /// У действия есть источники (клавиши, мышь).
+    pub fn is_bound(&self, action: &str) -> bool {
+        self.bindings.get(action).is_some_and(|b| !b.is_empty())
+    }
+
     /// Убрать все источники действия (кроме экранных элементов).
     pub fn unbind(&mut self, action: &str) {
         self.bindings.remove(action);
@@ -173,6 +178,11 @@ impl Actions {
         for name in names {
             let mut axis = self.touch.get(&name).copied().unwrap_or_default();
             for binding in self.bindings.get(&name).into_iter().flatten() {
+                // Клавиатура у интерфейса (печатают в консоли) — клавиши не действуют
+                let keyboard = matches!(binding, Binding::Key(_) | Binding::Keys { .. });
+                if keyboard && !input.keyboard_free() {
+                    continue;
+                }
                 axis += binding.value(input);
             }
             let axis = axis.clamp_length_max(1.0);

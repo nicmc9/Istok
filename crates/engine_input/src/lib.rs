@@ -72,6 +72,8 @@ pub struct Touch {
     pub previous: Vec2,
 }
 
+// Флаги — независимые да/нет состояния кадра; перечисление сочетаний читалось бы хуже
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Resource, Debug, Default)]
 pub struct Input {
     keys_down: HashSet<Key>,
@@ -96,6 +98,8 @@ pub struct Input {
     pointer_blocked: bool,
     /// Нажатие началось над интерфейсом: указатель его, пока все кнопки не отпущены.
     pointer_captured: bool,
+    /// Клавиатура у интерфейса в этом кадре (фокус в поле ввода, консоль): действия её не видят.
+    keyboard_blocked: bool,
 }
 
 impl Input {
@@ -170,6 +174,18 @@ impl Input {
         if !self.buttons_pressed.is_empty() {
             self.pointer_captured = true;
         }
+    }
+
+    /// Интерфейс: клавиатура его в этом кадре (поле ввода в фокусе). Действия (`Actions`) не
+    /// видят клавиш; сами `key_*` видят — интерфейсу и тексту они нужны. Вызывать в
+    /// [`PointerSystems`].
+    pub fn block_keyboard(&mut self) {
+        self.keyboard_blocked = true;
+    }
+
+    /// Клавиатура не занята интерфейсом.
+    pub fn keyboard_free(&self) -> bool {
+        !self.keyboard_blocked
     }
 
     /// Кнопка удерживается — без учёта интерфейса (для самого интерфейса).
@@ -266,6 +282,7 @@ impl Input {
         self.buttons_pressed.clear();
         self.buttons_released.clear();
         self.pointer_blocked = false;
+        self.keyboard_blocked = false;
         // Захват держится, пока нажата хоть одна кнопка
         if self.buttons_down.is_empty() {
             self.pointer_captured = false;

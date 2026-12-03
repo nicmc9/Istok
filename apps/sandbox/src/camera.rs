@@ -1,111 +1,35 @@
-//! Орбитальная камера:
-//! - мышь: левая кнопка — вращение, колесо — зум;
-//! - тачпад: два пальца — вращение, щипок — зум;
-//! - сенсорный экран: палец — вращение, щипок — зум;
-//! - клавиши Q/E — зум.
+//! Команда консоли `camera` (ИГ-12): камера sandbox — `CameraRig` движка (`engine::camera`).
+//! - `camera <поворот> <наклон> [расстояние]` — угол в градусах;
+//! - `camera ortho|persp [расстояние]` — проекция на лету (ИГ-04);
+//! - `camera shake [сила]` — тряска;
+//! - `camera fly <x> <y> <z> [расстояние] [секунды]` — перелёт к точке.
 //!
-//! Орто-камера (ИГ-04, `camera ortho`): зум меняет размер вида так, что кадр тот же, что у
-//! перспективы на этом расстоянии, а сама камера отходит далеко назад — ничто не режется
-//! ближней плоскостью.
+//! Для скриншотов без окна: `console.exec=camera 90 -20 3`.
 
-use engine::math::{Quat, Vec3};
+use engine::camera::CameraRig;
+use engine::math::Vec3;
 use engine::prelude::*;
 
-#[derive(Component, Reflect)]
-#[reflect(Component)]
-pub struct OrbitCamera {
-    pub target: Vec3,
-    pub distance: f32,
-    pub yaw: f32,
-    pub pitch: f32,
+fn number(v: &String) -> Result<f32, String> {
+    v.parse::<f32>().map_err(|_| format!("«{v}» — не число"))
 }
 
-impl OrbitCamera {
-    pub fn new(target: Vec3, distance: f32) -> Self {
-        Self {
-            target,
-            distance,
-            yaw: 0.35,
-            pitch: -0.25,
-        }
+fn rigs(world: &mut World, mut edit: impl FnMut(&mut CameraRig)) -> usize {
+    let mut rigs = world.query::<&mut CameraRig>();
+    let mut count = 0;
+    for mut rig in rigs.iter_mut(world) {
+        edit(&mut rig);
+        count += 1;
     }
+    count
 }
 
-/// Насколько орто-камера отходит назад: сцена целиком перед ближней плоскостью.
-const ORTHO_BACK: f32 = 300.0;
-
-pub fn orbit_camera(
-    input: Res<Input>,
-    ui: Res<Ui>,
-    time: Res<Time>,
-    mut cameras: Query<(&mut OrbitCamera, &mut Transform, Option<&mut Camera>)>,
-) {
-    const ROTATE: f32 = 0.006;
-    // Мышь над отладочным интерфейсом — камеру не трогаем
-    let pointer_free = !ui.wants_pointer();
-    for (mut orbit, mut transform, camera) in &mut cameras {
-        let mut rotate = engine::math::Vec2::ZERO;
-        if pointer_free && input.button_down(MouseButton::Left) {
-            rotate += input.cursor_delta();
-        }
-        if let Some(drag) = input.drag_delta().filter(|_| pointer_free) {
-            rotate += drag;
-        }
-        if pointer_free {
-            // Два пальца по тачпаду: «тянем» сцену за пальцами
-            rotate -= input.trackpad_scroll();
-        }
-        orbit.yaw -= rotate.x * ROTATE;
-        orbit.pitch = (orbit.pitch - rotate.y * ROTATE).clamp(-1.5, 1.5);
-
-        let mut zoom = if pointer_free {
-            input.scroll() * 0.1
-        } else {
-            0.0
-        };
-        if let Some(pinch) = input.pinch_delta() {
-            zoom += pinch * 0.005;
-        }
-        if pointer_free {
-            zoom += input.trackpad_pinch();
-        }
-        // Пока печатают в консоли или поле ввода — клавиши не наши
-        let keys_free = !ui.wants_keyboard();
-        if keys_free && input.key_down(Key::Q) {
-            zoom += time.delta_secs();
-        }
-        if keys_free && input.key_down(Key::E) {
-            zoom -= time.delta_secs();
-        }
-        orbit.distance = (orbit.distance * (1.0 - zoom)).clamp(0.3, 200.0);
-
-        let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
-        let mut back = orbit.distance;
-        if let Some(mut camera) = camera
-            && let engine::scene::Projection::Orthographic { size } = camera.projection
-        {
-            // Тот же кадр, что у перспективы на этом расстоянии
-            let wanted = 2.0 * orbit.distance * (camera.fov * 0.5).tan();
-            if (wanted - size).abs() > 1e-4 {
-                camera.projection = engine::scene::Projection::Orthographic { size: wanted };
-            }
-            back = orbit.distance + ORTHO_BACK;
-        }
-        transform.translation = orbit.target + rotation * Vec3::new(0.0, 0.0, back);
-        transform.rotation = rotation;
-    }
-}
-
-/// Команда консоли `camera <yaw> <pitch> [distance]` — угол орбитальной камеры в градусах.
-/// Для скриншотов без окна: `console.exec=camera 90 -20 3`.
 pub fn camera_command() -> ConsoleCommand {
     ConsoleCommand::new(
         "camera",
-        "Орбитальная камера: поворот и наклон в градусах, расстояние в метрах; ortho | persp — проекция",
-        |world, args| {
-            let number = |v: &String| v.parse::<f32>().map_err(|_| format!("«{v}» — не число"));
-            // Перспектива ↔ орто на лету (ИГ-04); размер вида — по расстоянию орбиты
-            if let Some(mode) = args.first().filter(|a| *a == "ortho" || *a == "persp") {
+        "Камера: поворот и наклон (градусы), расстояние; ortho | persp; shake [сила]; fly x y z [расстояние] [секунды]",
+        |world, args| match args.first().map(String::as_str) {
+            Some(mode @ ("ortho" | "persp")) => {
                 let mut cameras = world.query::<&mut Camera>();
                 for mut camera in cameras.iter_mut(world) {
                     camera.projection = if mode == "ortho" {
@@ -116,28 +40,51 @@ pub fn camera_command() -> ConsoleCommand {
                 }
                 if let Some(distance) = args.get(1) {
                     let distance = number(distance)?;
-                    let mut orbits = world.query::<&mut OrbitCamera>();
-                    for mut orbit in orbits.iter_mut(world) {
-                        orbit.distance = distance;
+                    rigs(world, |rig| rig.distance = distance);
+                }
+                Ok(format!(
+                    "камера: {}",
+                    if mode == "ortho" { "орто" } else { "перспектива" }
+                ))
+            }
+            Some("shake") => {
+                let amount = args.get(1).map_or(Ok(0.7), number)?;
+                rigs(world, |rig| rig.shake(amount));
+                Ok(format!("тряска {amount}"))
+            }
+            Some("fly") => {
+                let [x, y, z] = [1, 2, 3].map(|i| args.get(i).map_or(Err("нужно: fly x y z".to_owned()), number));
+                let target = Vec3::new(x?, y?, z?);
+                let distance = args.get(4).map(number).transpose()?;
+                let seconds = args.get(5).map_or(Ok(1.2), number)?;
+                rigs(world, |rig| rig.fly_to(target, distance, seconds));
+                Ok(format!("перелёт к {target} за {seconds} с"))
+            }
+            _ => {
+                let (yaw, pitch, distance) = match args {
+                    [yaw, pitch] => (number(yaw)?, number(pitch)?, None),
+                    [yaw, pitch, distance] => {
+                        (number(yaw)?, number(pitch)?, Some(number(distance)?))
                     }
-                }
-                return Ok(format!("камера: {}", if mode == "ortho" { "орто" } else { "перспектива" }));
+                    _ => {
+                        return Err(
+                            "использование: camera <поворот> <наклон> [расстояние] | ortho | persp | shake | fly"
+                                .to_owned(),
+                        );
+                    }
+                };
+                rigs(world, |rig| {
+                    rig.yaw = yaw.to_radians();
+                    rig.pitch = pitch.to_radians();
+                    if let Some(distance) = distance {
+                        rig.distance = distance;
+                    }
+                    // Угол из консоли — сразу, без догоняния (скриншоты)
+                    rig.snap();
+                });
+                Ok(format!("камера: {yaw}°, {pitch}°"))
             }
-            let (yaw, pitch, distance) = match args {
-                [yaw, pitch] => (number(yaw)?, number(pitch)?, None),
-                [yaw, pitch, distance] => (number(yaw)?, number(pitch)?, Some(number(distance)?)),
-                _ => return Err("использование: camera <поворот> <наклон> [расстояние]".to_owned()),
-            };
-            let mut cameras = world.query::<&mut OrbitCamera>();
-            for mut orbit in cameras.iter_mut(world) {
-                orbit.yaw = yaw.to_radians();
-                orbit.pitch = pitch.to_radians();
-                if let Some(distance) = distance {
-                    orbit.distance = distance;
-                }
-            }
-            Ok(format!("камера: {yaw}°, {pitch}°"))
         },
     )
-    .with_usage("camera <yaw> <pitch> [distance] | camera ortho|persp [distance]")
+    .with_usage("camera <yaw> <pitch> [distance] | ortho|persp [distance] | shake [amount] | fly x y z [distance] [seconds]")
 }

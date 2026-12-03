@@ -32,6 +32,7 @@ pub fn run(launch: LaunchContext) -> Result<(), PlatformError> {
         .add_plugin(TextPlugin)
         .add_plugin(UiPlugin)
         .add_plugin(PickPlugin)
+        .add_plugin(CameraPlugin)
         .add_plugin(SavePlugin)
         .add_plugin(SerializePlugin)
         .add_plugin(DebugPlugin)
@@ -69,8 +70,7 @@ impl Plugin for SandboxPlugin {
             app.add_console_command(command);
         }
         // Компоненты sandbox — в сохранённые сцены
-        app.register_type::<camera::OrbitCamera>()
-            .register_type::<physics::Ball>()
+        app.register_type::<physics::Ball>()
             .register_type::<scenes::Sign>()
             .register_type::<scenes::FitTo>()
             .register_type::<Hud>();
@@ -96,7 +96,6 @@ impl Plugin for SandboxPlugin {
                     scenes::look_at_camera,
                     scenes::toggle_retarget,
                     character::read_input,
-                    camera::orbit_camera,
                     game_ui::ui_demo,
                     game_ui::spawn_health_bars,
                     report_stats,

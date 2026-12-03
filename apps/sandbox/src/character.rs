@@ -15,9 +15,9 @@ use engine::physics::{CharacterController, CharacterState, Joint, PhysicsSystems
 use engine::prelude::*;
 use engine::scene::{AnimGraph, AnimationPlayer, AnimationSystems, Animator};
 
-use crate::camera::OrbitCamera;
 use crate::physics::{PhysicsDemo, spawn_box, spawn_step};
 use crate::scenes::FitTo;
+use engine::camera::CameraRig;
 
 const FOX: &str = "models/khronos/Fox/Fox.glb";
 const GRAPH: &str = "anim/fox_character.animgraph.ron";
@@ -245,7 +245,7 @@ pub fn spawn_touch_controls(commands: &mut Commands) {
 pub fn read_input(
     actions: Res<Actions>,
     ui: Res<Ui>,
-    cameras: Query<&OrbitCamera>,
+    cameras: Query<&CameraRig>,
     mut characters: Query<(&mut Character, &mut Animator)>,
 ) {
     // Фокус в консоли или окне — клавиши для текста, не для лисы
@@ -255,7 +255,7 @@ pub fn read_input(
     } else {
         Vec2::ZERO
     };
-    let yaw = cameras.iter().next().map_or(0.0, |c| c.yaw);
+    let yaw = cameras.iter().next().map_or(0.0, CameraRig::current_yaw);
     let turn = Quat::from_rotation_y(yaw);
     let (forward, right) = (turn * -Vec3::Z, turn * Vec3::X);
     let wish = (right * stick.x + forward * stick.y).normalize_or_zero();
@@ -322,16 +322,18 @@ pub fn move_character(fixed: Res<FixedTime>, mut characters: Query<MovedCharacte
     }
 }
 
-/// Камера за лисой — после физики, по итогу шага.
+/// Камера следует за лисой (ИГ-12): сглаживание — у `CameraRig`. Ставится один раз —
+/// перелёт (`camera fly`) следование снимает, и оно не возвращается само.
 pub fn follow_camera(
-    characters: Query<&Transform, With<Character>>,
-    mut cameras: Query<&mut OrbitCamera>,
+    characters: Query<Entity, Added<Character>>,
+    mut cameras: Query<&mut CameraRig>,
 ) {
-    let Some(transform) = characters.iter().next() else {
+    let Some(fox) = characters.iter().next() else {
         return;
     };
-    for mut orbit in &mut cameras {
-        orbit.target = transform.translation + Vec3::Y * 0.5;
+    for mut rig in &mut cameras {
+        rig.follow = Some(fox);
+        rig.follow_offset = Vec3::Y * 0.5;
     }
 }
 
@@ -339,12 +341,13 @@ pub fn follow_camera(
 pub fn add_systems(app: &mut App) {
     app.add_systems(
         Stage::FixedUpdate,
-        (
-            move_character
-                .after(AnimationSystems)
-                .before(PhysicsSystems),
-            follow_camera.after(PhysicsSystems),
-        ),
+        (move_character
+            .after(AnimationSystems)
+            .before(PhysicsSystems),),
+    )
+    .add_systems(
+        Stage::Update,
+        follow_camera.before(engine::camera::CameraSystems),
     )
     .add_systems(Stage::Startup, bind_actions)
     .add_systems(Stage::Update, attach_body);
