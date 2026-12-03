@@ -43,6 +43,54 @@ pub struct Animator {
     layers: Vec<LayerRun>,
     /// Граф сопоставлен с проигрывателем. Сбрасывается при перезагрузке графа.
     bound: bool,
+    /// Входы и выходы состояний за шаг (ИГ-13): шаг идёт параллельно для всех аниматоров,
+    /// сообщения отправляет отдельная система.
+    changes: Vec<StateChange>,
+}
+
+/// Состояние графа вошло (`entered`) или вышло — до отправки сообщением.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StateChange {
+    layer: usize,
+    state: String,
+    entered: bool,
+}
+
+/// Состояние графа вошло: переход, начало, перезагрузка графа. Вложенная машина — вход
+/// внешнего состояния, потом её начального.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct StateEntered {
+    pub entity: Entity,
+    pub layer: usize,
+    pub state: String,
+}
+
+/// Состояние графа вышло — переходом, в том числе прерванным посередине. Вложенные выходят
+/// раньше внешних.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct StateExited {
+    pub entity: Entity,
+    pub layer: usize,
+    pub state: String,
+}
+
+/// Имена состояний пути начиная с уровня `from`: от внешнего к вложенному.
+fn path_names(root: &Machine, path: &[(usize, u64)], from: usize) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut machine = root;
+    for (level, &(index, _)) in path.iter().enumerate() {
+        let Some(state) = machine.states.get(index) else {
+            break;
+        };
+        if level >= from {
+            names.push(state.name.clone());
+        }
+        match &state.motion {
+            Motion::Machine(inner) => machine = inner,
+            _ => break,
+        }
+    }
+    names
 }
 
 /// Состояние слоя графа.
@@ -93,7 +141,13 @@ impl Animator {
             params: Vec::new(),
             layers: Vec::new(),
             bound: false,
+            changes: Vec::new(),
         }
+    }
+
+    /// Секунды в текущем (самом вложенном) состоянии слоя.
+    pub fn state_time(&self, layer: usize) -> f32 {
+        self.layers.get(layer).map_or(0.0, |run| run.elapsed)
     }
 
     pub fn graph(&self) -> &Handle<AnimGraph> {
@@ -167,7 +221,12 @@ impl Animator {
         if !self.bound {
             self.bind(graph, player, ik.as_deref_mut());
         }
-        let Self { params, layers, .. } = self;
+        let Self {
+            params,
+            layers,
+            changes,
+            ..
+        } = self;
         for (index, (layer, run)) in graph.layers.iter().zip(layers.iter_mut()).enumerate() {
             let target = player.layer_mut(index);
             run.elapsed += dt;
@@ -183,7 +242,23 @@ impl Animator {
                         params[i].1 = ParamValue::Trigger(false);
                     }
                 }
+                // Выходят вложенные раньше внешних, входят внешние раньше вложенных
+                let left = path_names(&layer.machine, &run.path, level);
+                changes.extend(left.into_iter().rev().map(|state| StateChange {
+                    layer: index,
+                    state,
+                    entered: false,
+                }));
                 let state = enter(&layer.machine, &mut run.path, level, transition.to);
+                changes.extend(
+                    path_names(&layer.machine, &run.path, level)
+                        .into_iter()
+                        .map(|state| StateChange {
+                            layer: index,
+                            state,
+                            entered: true,
+                        }),
+                );
                 run.elapsed = 0.0;
                 run.locked = if transition.interruptible {
                     0.0
@@ -251,6 +326,23 @@ impl Animator {
             let state = restore(&layer.machine, &old_path, &mut run.path);
             if old_path != run.path {
                 run.elapsed = 0.0;
+                // Первое сопоставление — вход в начальные; после перезагрузки — вход в то, что
+                // поменялось (выход не сообщается: старого графа уже нет, имён не узнать)
+                let same = old_path
+                    .iter()
+                    .zip(&run.path)
+                    .take_while(|(a, b)| a.1 == b.1)
+                    .count();
+                self.changes
+                    .extend(
+                        path_names(&layer.machine, &run.path, same)
+                            .into_iter()
+                            .map(|state| StateChange {
+                                layer: index,
+                                state,
+                                entered: true,
+                            }),
+                    );
             }
             if reload && same_motion(state, target) {
                 target.looping = state.looping;
@@ -454,6 +546,34 @@ pub(crate) fn drive_animators(
             };
             animator.step(graph, &clips, &mut player, ik.as_deref_mut(), dt);
         });
+}
+
+/// Входы и выходы состояний за шаг — сообщениями (ИГ-13).
+pub(crate) fn send_state_events(
+    mut animators: Query<(Entity, &mut Animator)>,
+    mut entered: MessageWriter<StateEntered>,
+    mut exited: MessageWriter<StateExited>,
+) {
+    for (entity, mut animator) in &mut animators {
+        if animator.changes.is_empty() {
+            continue;
+        }
+        for change in animator.changes.drain(..) {
+            if change.entered {
+                entered.write(StateEntered {
+                    entity,
+                    layer: change.layer,
+                    state: change.state,
+                });
+            } else {
+                exited.write(StateExited {
+                    entity,
+                    layer: change.layer,
+                    state: change.state,
+                });
+            }
+        }
+    }
 }
 
 /// Перезагруженный граф (горячая перезагрузка) — сопоставить заново на ближайшем шаге.
@@ -732,6 +852,86 @@ mod tests {
         );
         run_steps(&mut app, 1);
         assert_eq!(state(&app, entity, 0), "idle", "в себя any не переходит");
+    }
+
+    /// Что пришло сообщениями (ИГ-13): «+имя» — вход, «-имя» — выход, «конец» — клип доиграл.
+    #[derive(Resource, Default)]
+    struct Heard(Vec<String>);
+
+    fn listen(app: &mut App) {
+        app.init_resource::<Heard>().add_systems(
+            engine_core::Stage::Update,
+            |mut heard: ResMut<Heard>,
+             mut entered: MessageReader<super::StateEntered>,
+             mut exited: MessageReader<super::StateExited>,
+             mut finished: MessageReader<crate::ClipFinished>| {
+                heard
+                    .0
+                    .extend(exited.read().map(|e| format!("-{}", e.state)));
+                heard
+                    .0
+                    .extend(entered.read().map(|e| format!("+{}", e.state)));
+                heard
+                    .0
+                    .extend(finished.read().map(|e| format!("конец {}", e.layer)));
+            },
+        );
+    }
+
+    fn heard(app: &mut App) -> Vec<String> {
+        std::mem::take(&mut app.world_mut().resource_mut::<Heard>().0)
+    }
+
+    /// Вход и выход: начало, переход, вложенная машина (внешние входят раньше вложенных,
+    /// выходят позже), прерванный переход.
+    #[test]
+    fn state_enter_and_exit_messages() {
+        let mut app = app();
+        listen(&mut app);
+        let (zero, one, two) = (
+            hold(&mut app, "arm", 0.0),
+            hold(&mut app, "arm", 1.0),
+            hold(&mut app, "arm", 2.0),
+        );
+        let moving = MachineDef::default().with_state(StateDef::new("walk", clip(&one)));
+        let machine = MachineDef::default()
+            .with_state(
+                StateDef::new("idle", clip(&zero)).with_transition(
+                    // Долгий прерываемый переход: его перебьёт «hit»
+                    TransitionDef::to("move")
+                        .when(Condition::is("moving"))
+                        .duration(2.0),
+                ),
+            )
+            .with_state(StateDef::new("move", MotionDef::Machine(moving)))
+            .with_state(StateDef::new("hit", clip(&two)))
+            .with_any(
+                TransitionDef::to("hit")
+                    .when(Condition::trigger("hit"))
+                    .duration(0.5),
+            );
+        let graph = add_graph(
+            &mut app,
+            GraphDef::default()
+                .with_parameter("moving", ParamDef::Bool(false))
+                .with_parameter("hit", ParamDef::Trigger)
+                .with_layer(LayerDef::new(machine)),
+        );
+        let (entity, _) = spawn(&mut app, &["arm"], &graph);
+        run_steps(&mut app, 1);
+        assert_eq!(heard(&mut app), ["+idle"], "начальное состояние");
+
+        animator(&mut app, entity).set_bool("moving", true);
+        run_steps(&mut app, 1);
+        assert_eq!(heard(&mut app), ["-idle", "+move", "+walk"]);
+
+        // Переход в «move» ещё идёт (2 с) — удар его прерывает
+        animator(&mut app, entity).trigger("hit");
+        run_steps(&mut app, 1);
+        assert_eq!(heard(&mut app), ["-walk", "-move", "+hit"]);
+        run_steps(&mut app, 2);
+        assert!(heard(&mut app).is_empty(), "без переходов — тишина");
+        assert!((animator(&mut app, entity).state_time(0) - 1.0).abs() < 1e-4);
     }
 
     #[test]

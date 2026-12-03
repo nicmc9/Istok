@@ -40,10 +40,10 @@ pub use anim_graph::{
     MotionDef, ParamDef, ParamValue, StateDef, TransitionBlend, TransitionDef,
 };
 pub use animation::{
-    AdditiveReference, AnimEvent, AnimationLayer, AnimationPlayer, BoneMask, LayerBlend,
-    LayerTransition, SkeletonBones,
+    AdditiveReference, AnimEvent, AnimationLayer, AnimationPlayer, BoneMask, ClipFinished,
+    LayerBlend, LayerTransition, SkeletonBones,
 };
-pub use animator::Animator;
+pub use animator::{Animator, StateEntered, StateExited};
 pub use blend_space::BlendSpace;
 pub use components::{
     AmbientLight, Camera, DirectionalLight, FitAxis, GlobalTransform, Mesh3d, MorphWeights,
@@ -111,6 +111,9 @@ impl Plugin for ScenePlugin {
                 ),
             )
             .add_message::<animation::AnimEvent>()
+            .add_message::<animation::ClipFinished>()
+            .add_message::<animator::StateEntered>()
+            .add_message::<animator::StateExited>()
             .add_systems(
                 Stage::FixedUpdate,
                 (
@@ -123,6 +126,7 @@ impl Plugin for ScenePlugin {
                     ik::solve_ik,
                     animation::write_poses,
                     animation::send_anim_events,
+                    animator::send_state_events,
                     property::apply_properties,
                     // Эффекты по событиям клипа — в тот же шаг, частицы считаются сразу
                     particles::effects_on_events,

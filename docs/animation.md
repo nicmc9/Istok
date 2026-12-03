@@ -175,6 +175,41 @@ fn footsteps(mut events: MessageReader<AnimEvent>) {
 
 Событие приходит ровно один раз на проход метки — и при длинном кадре, и при смешивании.
 
+**Ждать конец действия без таймеров (пошаговая игра).** Удар — состояние графа с клипом без
+зацикливания (`looping: false`). Ход не идёт дальше, пока удар не доиграл:
+
+```rust
+fn attack(mut animators: Query<&mut Animator>, mut turn: ResMut<Turn>) {
+    animators.get_mut(turn.actor)?.trigger("attack");
+    turn.waiting = true;
+}
+
+fn wait_attack(
+    mut entered: MessageReader<StateEntered>,
+    mut exited: MessageReader<StateExited>,
+    mut finished: MessageReader<ClipFinished>,
+    mut turn: ResMut<Turn>,
+) {
+    for e in entered.read().filter(|e| e.state == "attack") { /* замах начался */ }
+    // Клип доиграл — один раз, даже если стоит на последнем кадре дольше
+    if finished.read().any(|f| f.entity == turn.actor && f.layer == 0) {
+        turn.waiting = false;
+    }
+    // Или по графу: вышли из «attack» (переход по exit_time или прерывание ударом в ответ)
+    if exited.read().any(|e| e.entity == turn.actor && e.state == "attack") { /* … */ }
+}
+```
+
+- `ClipFinished { entity, layer, clip }` — клип без зацикливания дошёл до конца (назад — до
+  начала). Один раз; зацикленный клип его не шлёт.
+- `StateEntered` / `StateExited { entity, layer, state }` — вход и выход состояния графа. У
+  вложенной машины входит сначала внешнее состояние, потом её начальное; выходят наоборот.
+  Прерванный переход — тоже выход и вход. Начальное состояние присылает `StateEntered` при
+  первом шаге.
+- Спросить сейчас: `animator.state(graph, layer)` — имя состояния, `animator.state_time(layer)` —
+  секунд в нём, `player.layer(i)?.remaining(&clips)` — секунд до конца клипа (зацикленного — до
+  конца круга).
+
 ## 8. Клипы с другого скелета
 
 ```rust

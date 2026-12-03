@@ -42,6 +42,25 @@ pub struct AnimEvent {
     pub name: String,
 }
 
+/// Клип без зацикливания дошёл до конца (ИГ-13) — один раз: дальше время стоит на краю.
+/// Пошаговой игре — ждать конец удара без таймеров. Обратный ход — дошёл до начала.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct ClipFinished {
+    pub entity: Entity,
+    pub layer: usize,
+    pub clip: Handle<AnimationClip>,
+}
+
+/// Шаг дошёл до края клипа без зацикливания (только что, а не стоял на нём).
+pub(crate) fn reached_end(step: Step, duration: f32) -> bool {
+    if step.looping || duration <= 0.0 {
+        return false;
+    }
+    let to = step.from + step.delta;
+    (step.delta > 0.0 && step.from < duration && to >= duration)
+        || (step.delta < 0.0 && step.from > 0.0 && to <= 0.0)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Playing {
     pub(crate) clip: Handle<AnimationClip>,
@@ -631,6 +650,13 @@ impl AnimationLayer {
 
     /// Длительность текущего движения: клипа или цикла blend space. `None` — клип
     /// ещё грузится или blend space ещё не делал шага.
+    /// Сколько секунд до конца текущего движения (у зацикленного — до конца круга).
+    /// `None` — ничего не играет или клип ещё грузится.
+    pub fn remaining(&self, clips: &Assets<AnimationClip>) -> Option<f32> {
+        let duration = self.motion_duration(clips)?;
+        Some((duration - self.time()).max(0.0))
+    }
+
     pub fn motion_duration(&self, clips: &Assets<AnimationClip>) -> Option<f32> {
         match self.current.as_ref()? {
             Motion::Clip(playing) => clips.get_loaded(&playing.clip).map(|c| c.duration),
@@ -1037,8 +1063,26 @@ pub(crate) fn send_anim_events(
     clips: Res<Assets<AnimationClip>>,
     players: Query<(Entity, &AnimationPlayer)>,
     mut events: MessageWriter<AnimEvent>,
+    mut finished: MessageWriter<ClipFinished>,
 ) {
     for (entity, player) in players.iter().filter(|(_, p)| p.lod.advanced()) {
+        // Конец клипа — у любого слоя, и с нулевым весом: игра может ждать именно его
+        for (layer, (clip, step)) in player
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.step.as_ref().map(|s| (i, s)))
+        {
+            if let Some(data) = clips.get_loaded(clip)
+                && reached_end(*step, data.duration)
+            {
+                finished.write(ClipFinished {
+                    entity,
+                    layer,
+                    clip: clip.clone(),
+                });
+            }
+        }
         for layer in player.layers.iter().filter(|l| l.weight > 0.0) {
             if let Some((clip, step)) = &layer.step
                 && let Some(clip) = clips.get_loaded(clip)
@@ -1793,6 +1837,85 @@ mod tests {
             .with_event(1.0, "end")
     }
 
+    /// ИГ-13: клип без зацикливания — одно сообщение «доиграл» на шаге, дошедшем до конца;
+    /// оставшееся время уменьшается; зацикленный — ни одного.
+    #[test]
+    fn clip_finished_once_without_looping() {
+        #[derive(Resource, Default)]
+        struct Finished(Vec<usize>);
+        let mut app = app();
+        app.init_resource::<Finished>().add_systems(
+            engine_core::Stage::Update,
+            |mut log: ResMut<Finished>, mut read: MessageReader<super::ClipFinished>| {
+                log.0.extend(read.read().map(|f| f.layer));
+            },
+        );
+        // Клип 1 с, шаг 0.5 с
+        let clip = add_clip(&mut app, arm_clip());
+        spawn(&mut app, &["arm"], "arm", &clip);
+        let entity = {
+            let world = app.world_mut();
+            world
+                .query::<(Entity, &AnimationPlayer)>()
+                .single(world)
+                .unwrap()
+                .0
+        };
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(entity)
+            .unwrap()
+            .layer_mut(0)
+            .looping = false;
+        run_steps(&mut app, 1);
+        let remaining = |app: &App| {
+            let player = app.world().get::<AnimationPlayer>(entity).unwrap();
+            let clips = app.world().resource::<Assets<AnimationClip>>();
+            player.layer(0).unwrap().remaining(clips).unwrap()
+        };
+        assert!((remaining(&app) - 0.5).abs() < 1e-4, "{}", remaining(&app));
+        assert_eq!(app.world().resource::<Finished>().0, [0_usize; 0]);
+        run_steps(&mut app, 1);
+        assert_eq!(app.world().resource::<Finished>().0, [0], "дошёл до конца");
+        assert!(remaining(&app) < 1e-4);
+        run_steps(&mut app, 4);
+        assert_eq!(
+            app.world().resource::<Finished>().0,
+            [0],
+            "стоит на краю — тишина"
+        );
+
+        // Тот же клип по кругу — конца нет
+        app.world_mut().resource_mut::<Finished>().0.clear();
+        {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(entity).unwrap();
+            let layer = player.layer_mut(0);
+            layer.looping = true;
+            layer.play(clip.clone());
+        }
+        run_steps(&mut app, 6);
+        assert_eq!(app.world().resource::<Finished>().0, [0_usize; 0]);
+    }
+
+    #[test]
+    fn reached_end_edges() {
+        let step = |from, delta, looping| super::Step {
+            from,
+            delta,
+            looping,
+        };
+        assert!(super::reached_end(step(0.5, 0.6, false), 1.0));
+        assert!(
+            super::reached_end(step(0.5, 0.5, false), 1.0),
+            "ровно в конец"
+        );
+        assert!(!super::reached_end(step(1.0, 0.5, false), 1.0), "уже стоял");
+        assert!(!super::reached_end(step(0.5, 0.6, true), 1.0), "по кругу");
+        assert!(
+            super::reached_end(step(0.3, -0.5, false), 1.0),
+            "назад — до начала"
+        );
+    }
+
     #[test]
     fn step_longer_than_clip_loses_nothing() {
         // 0.5 → 3.1: хвост, два целых прохода, начало
@@ -2114,24 +2237,26 @@ mod tests {
         // Шаг 0.5 с — но клип длиннее 8 шагов не нужен: смотрим 8 шагов подряд
         run_steps(&mut app, 1);
         let x = |app: &App| app.world().get::<Transform>(arm).unwrap().translation.x;
-        let mut changes = 0;
-        let mut last = x(&app);
-        for _ in 0..7 {
+        let mut poses = 0;
+        // В любых 8 шагах подряд — ровно одна поза. На какой из них — зависит от номера
+        // сущности (шаги толпы разнесены), а номера сдвигаются, когда в мире прибавляется
+        // ресурсов (в bevy 0.20 ресурс — тоже сущность). Считаем по LOD, а не по сдвигу кости:
+        // клип 4 с — ровно 8 шагов, и поза через круг может прийтись на ту же точку
+        for _ in 0..8 {
             run_steps(&mut app, 1);
             let lod = app.world().get::<AnimationPlayer>(player).unwrap().lod;
             assert_eq!(lod.interval, 8);
-            if (x(&app) - last).abs() > 1e-6 {
-                changes += 1;
+            if lod.posed() {
+                poses += 1;
                 let time = app.world().get::<AnimationPlayer>(player).unwrap().time();
                 assert!(
                     (x(&app) - time * 10.0).abs() < 1e-3,
                     "поза по клипу на {time} с: {}",
                     x(&app)
                 );
-                last = x(&app);
             }
         }
-        assert_eq!(changes, 1, "за 8 шагов — одна поза");
+        assert_eq!(poses, 1, "за 8 шагов — одна поза");
     }
 
     /// Персонаж за спиной камеры: кости стоят, время и события идут как без LOD.
